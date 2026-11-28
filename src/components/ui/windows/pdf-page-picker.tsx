@@ -8,6 +8,12 @@ import {
     PDF_PAGE_SELECTION_EVENT,
     type PdfPagePreview,
 } from "@/components/ui/windows/pdf-page-picker-window";
+import {Badge} from "@/components/ui/badge.tsx";
+import {ArrowRight02Icon} from "@hugeicons/core-free-icons";
+import {HugeiconsIcon} from '@hugeicons/react';
+import {Field} from "@/components/ui/field.tsx";
+import {Label} from "@/components/ui/label.tsx";
+import {Separator} from "@/components/ui/separator.tsx";
 
 function getErrorMessage(error: unknown, fallback: string) {
     if (typeof error === "string") return error;
@@ -18,7 +24,7 @@ function getErrorMessage(error: unknown, fallback: string) {
 export function PdfPagePicker() {
     const params = useMemo(() => new URLSearchParams(window.location.search), []);
     const token = params.get("token") ?? "";
-    const fileName = params.get("fileName") ?? "document.pdf";
+    // const fileName = params.get("fileName") ?? "document.pdf";
     const target = params.get("target") ?? "PNG";
 
     const [previews, setPreviews] = useState<PdfPagePreview[]>([]);
@@ -91,31 +97,44 @@ export function PdfPagePicker() {
             className={"flex h-svh w-full flex-col gap-4 bg-background p-5 text-foreground"}
             onContextMenu={(event) => event.preventDefault()}
         >
-            <div className={"flex flex-col gap-1"}>
-                <h1 className={"text-lg font-semibold"}>Select PDF pages</h1>
-                <p className={"truncate text-sm text-muted-foreground"} title={fileName}>
-                    {fileName} → {target}
-                </p>
+            <div className={"flex flex-col"}>
+                <div className={"flex justify-between items-center"}>
+                    <h1 className={"text-lg font-semibold"}>Select pages</h1>
+                    <div className={"flex gap-1 items-center mt-2"}>
+                        <Badge variant={"secondary"}>PDF</Badge>
+                        <HugeiconsIcon icon={ArrowRight02Icon} size={20}/>
+                        <Badge variant={"secondary"}>{target}</Badge>
+                    </div>
+                </div>
+                <p className={"text-sm"}>Select PDF pages to export as image.</p>
+                {/*<p className={"truncate text-sm text-muted-foreground"} title={fileName}>*/}
+                {/*    {fileName} → {target}*/}
+                {/*</p>*/}
             </div>
 
-            <div className={"flex items-center justify-between gap-3 border-b border-border pb-3"}>
-                <Checkbox
-                    isSelected={allSelected}
-                    isIndeterminate={someSelected}
-                    isDisabled={isLoading || previews.length === 0}
-                    onChange={(isSelected) => {
-                        setSelectedPages(isSelected ? new Set(previews.map((preview) => preview.pageNumber)) : new Set());
-                    }}
-                >
-                    <span className={"text-sm"}>Select all pages</span>
-                </Checkbox>
-                <span className={"text-xs text-muted-foreground"}>
+            <div className={"flex items-center justify-between w-full"}>
+                <Field orientation={"horizontal"}>
+                    <Checkbox
+                        name={"select-pages"}
+                        id={"select-pages"}
+                        isSelected={allSelected}
+                        isIndeterminate={someSelected}
+                        isDisabled={isLoading || previews.length === 0}
+                        onChange={(isSelected) => {
+                            setSelectedPages(isSelected ? new Set(previews.map((preview) => preview.pageNumber)) : new Set());
+                        }}
+                    />
+                    <Label htmlFor={"select-pages"}>Select all</Label>
+                </Field>
+                <span className={"text-xs text-muted-foreground shrink-0"}>
                     {selectedPages.size} of {previews.length} selected
                 </span>
             </div>
+            <Separator/>
 
             {error ? (
-                <div className={"rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"}>
+                <div
+                    className={"rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"}>
                     {error}
                 </div>
             ) : null}
@@ -125,7 +144,8 @@ export function PdfPagePicker() {
                     Rendering page previews…
                 </div>
             ) : (
-                <div className={"grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(140px,1fr))] content-start gap-3 overflow-y-auto"}>
+                <div
+                    className={"grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(140px,1fr))] content-start gap-3 overflow-y-auto"}>
                     {previews.map((preview) => (
                         <div
                             key={preview.pageNumber}
