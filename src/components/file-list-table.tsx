@@ -21,7 +21,9 @@ import {Button} from "@/components/ui/button.tsx";
 import {getImageConversionOptions, getImageFormat, isImageFile} from "@/lib/image-utils";
 import {getAudioConversionOptions, getAudioFormat} from "@/lib/audio-utils";
 import {getDocumentConversionOptions, getDocumentFormat} from "@/lib/document-utils";
-import {isAudioFile, isDocumentFile, isSupportedFile} from "@/lib/file-utils";
+import {getPdfConversionOptions, getPdfFormat} from "@/lib/pdf-utils";
+import {isAudioFile, isDocumentFile, isPdfFile, isSupportedFile} from "@/lib/file-utils";
+import {openPdfPagePicker, type PdfDocumentInfo} from "@/components/ui/windows/pdf-page-picker-window";
 
 
 type FileListTableProps = {
@@ -36,10 +38,10 @@ type RowConversion = {
     target: string | null;
     status: ConversionStatus;
     progress: number;
-    outputId: string | null;
-    outputName: string | null;
+    outputIds: string[];
+    outputNames: string[];
     saving: boolean;
-    savedPath: string | null;
+    savedPaths: string[];
     error: string | null;
 };
 
@@ -53,10 +55,10 @@ const emptyRow: RowConversion = {
     target: null,
     status: "idle",
     progress: 0,
-    outputId: null,
-    outputName: null,
+    outputIds: [],
+    outputNames: [],
     saving: false,
-    savedPath: null,
+    savedPaths: [],
     error: null,
 };
 
@@ -187,7 +189,9 @@ function FilePreview({file}: { file: File }) {
 
     return (
         <Avatar>
-            <AvatarFallback className={"rounded-sm"}>{isAudioFile(file) ? "AU" : isDocumentFile(file) ? "DOC" : "CN"}</AvatarFallback>
+            <AvatarFallback className={"rounded-sm"}>
+                {isPdfFile(file) ? "PDF" : isAudioFile(file) ? "AU" : isDocumentFile(file) ? "DOC" : "CN"}
+            </AvatarFallback>
         </Avatar>
     );
 }
@@ -203,22 +207,25 @@ function ConvertCell({
     disabled: boolean;
     onTargetChange: (target: string | null) => void;
 }) {
-    const imageFormat = getImageFormat(file);
-    const audioFormat = imageFormat ? null : getAudioFormat(file);
-    const documentFormat = imageFormat || audioFormat ? null : getDocumentFormat(file);
-    const sourceFormat = imageFormat ?? audioFormat ?? documentFormat;
+    const pdfFormat = getPdfFormat(file);
+    const imageFormat = pdfFormat ? null : getImageFormat(file);
+    const audioFormat = pdfFormat || imageFormat ? null : getAudioFormat(file);
+    const documentFormat = pdfFormat || imageFormat || audioFormat ? null : getDocumentFormat(file);
+    const sourceFormat = pdfFormat ?? imageFormat ?? audioFormat ?? documentFormat;
 
     if (!sourceFormat) {
         return <span>{getFileType(file)}</span>;
     }
 
-    const options = imageFormat
-        ? getImageConversionOptions(imageFormat)
-        : audioFormat
-            ? getAudioConversionOptions(audioFormat)
-            : documentFormat
-                ? getDocumentConversionOptions(documentFormat)
-                : [];
+    const options = pdfFormat
+        ? getPdfConversionOptions(pdfFormat)
+        : imageFormat
+            ? getImageConversionOptions(imageFormat)
+            : audioFormat
+                ? getAudioConversionOptions(audioFormat)
+                : documentFormat
+                    ? getDocumentConversionOptions(documentFormat)
+                    : [];
 
     if (options.length === 0) {
         return <span>{sourceFormat}</span>;
@@ -281,9 +288,9 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
     };
 
     const changeTarget = (fileId: string, target: string | null) => {
-        const outputId = rows[fileId]?.outputId;
+        const outputIds = rows[fileId]?.outputIds ?? [];
 
-        if (outputId) {
+        for (const outputId of outputIds) {
             void invoke("discard_converted_file", {id: outputId}).catch(() => {
             });
         }
@@ -292,10 +299,10 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             target,
             status: "idle",
             progress: 0,
-            outputId: null,
-            outputName: null,
+            outputIds: [],
+            outputNames: [],
             saving: false,
-            savedPath: null,
+            savedPaths: [],
             error: null,
         });
     };
@@ -310,15 +317,15 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             return;
         }
 
-        const outputId = createId();
         let progressTimer: number | undefined;
+        let pdfToken: string | null = null;
 
         updateRow(fileId, {
             status: "converting",
             progress: 1,
-            outputId: null,
-            outputName: null,
-            savedPath: null,
+            outputIds: [],
+            outputNames: [],
+            savedPaths: [],
             error: null,
         });
 
@@ -344,11 +351,51 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                 });
             }, 300);
 
+            if (isPdfFile(file)) {
+                const prepared = await invoke<PdfDocumentInfo>("prepare_pdf", {
+                    fileName: file.name,
+                    data,
+                });
+                pdfToken = prepared.token;
+                updateRow(fileId, {progress: 55});
+
+                const pages = await openPdfPagePicker({
+                    ...prepared,
+                    target,
+                });
+
+                if (!pages || pages.length === 0) {
+                    updateRow(fileId, {status: "idle", progress: 0, error: null});
+                    return;
+                }
+
+                updateRow(fileId, {progress: 70});
+
+                const ids = pages.map(() => createId());
+                const results = await invoke<ConvertedFile[]>("convert_pdf", {
+                    token: prepared.token,
+                    targetFormat: target,
+                    pages,
+                    ids,
+                });
+
+                updateRow(fileId, {
+                    status: "converted",
+                    progress: 100,
+                    outputIds: results.map((result) => result.id),
+                    outputNames: results.map((result) => result.fileName),
+                    savedPaths: [],
+                    error: null,
+                });
+                return;
+            }
+
             const command = isAudioFile(file)
                 ? "convert_audio"
                 : isDocumentFile(file)
                     ? "convert_document"
                     : "convert_image";
+            const outputId = createId();
             const result = await invoke<ConvertedFile>(command, {
                 id: outputId,
                 fileName: file.name,
@@ -359,8 +406,9 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             updateRow(fileId, {
                 status: "converted",
                 progress: 100,
-                outputId: result.id,
-                outputName: result.fileName,
+                outputIds: [result.id],
+                outputNames: [result.fileName],
+                savedPaths: [],
                 error: null,
             });
         } catch (error) {
@@ -372,6 +420,11 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             if (progressTimer !== undefined) {
                 window.clearInterval(progressTimer);
+            }
+
+            if (pdfToken) {
+                void invoke("discard_pdf", {token: pdfToken}).catch(() => {
+                });
             }
         }
     };
@@ -427,7 +480,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             const nextRows = {...previousRows};
 
             for (const [fileId, row] of Object.entries(nextRows)) {
-                if (row.outputId && idSet.has(row.outputId)) {
+                if (row.outputIds.some((outputId) => idSet.has(outputId))) {
                     nextRows[fileId] = {
                         ...row,
                         saving,
@@ -460,11 +513,15 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                 const nextRows = {...previousRows};
 
                 for (const [fileId, row] of Object.entries(nextRows)) {
-                    if (row.outputId && savedById.has(row.outputId)) {
+                    const paths = row.outputIds
+                        .map((outputId) => savedById.get(outputId))
+                        .filter((path): path is string => Boolean(path));
+
+                    if (paths.length > 0) {
                         nextRows[fileId] = {
                             ...row,
                             saving: false,
-                            savedPath: savedById.get(row.outputId) ?? null,
+                            savedPaths: paths,
                             error: null,
                         };
                     }
@@ -480,10 +537,10 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
     };
 
     const saveRow = (fileId: string) => {
-        const outputId = rows[fileId]?.outputId;
+        const outputIds = rows[fileId]?.outputIds ?? [];
 
-        if (outputId) {
-            void saveFiles([outputId]);
+        if (outputIds.length > 0) {
+            void saveFiles(outputIds);
         }
     };
 
@@ -491,9 +548,9 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         if (isBusy) return;
 
         const fileId = getFileId(file);
-        const outputId = rows[fileId]?.outputId;
+        const outputIds = rows[fileId]?.outputIds ?? [];
 
-        if (outputId) {
+        for (const outputId of outputIds) {
             void invoke("discard_converted_file", {id: outputId}).catch(() => {
             });
         }
@@ -508,8 +565,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
     };
 
     const convertedOutputIds = files
-        .map((file) => rows[getFileId(file)]?.outputId)
-        .filter((outputId): outputId is string => Boolean(outputId));
+        .flatMap((file) => rows[getFileId(file)]?.outputIds ?? []);
 
     const hasPendingConversions = files.some((file) => {
         const row = rows[getFileId(file)];
@@ -555,7 +611,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                                 ? "Save"
                                 : "Convert";
                     const actionDisabled = isBusy || (isConverted
-                        ? !row.outputId
+                        ? row.outputIds.length === 0
                         : !row.target || !isSupportedFile(file));
 
                     return (

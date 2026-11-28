@@ -42,6 +42,10 @@ export const conversionFilesData = {
             {
                 "source_format": "DOCX",
                 "possible_conversions": ["MARKDOWN", "HTML", "PDF"]
+            },
+            {
+                "source_format": "PDF",
+                "possible_conversions": ["PNG", "JPG/JPEG"]
             }
         ],
         "video": [

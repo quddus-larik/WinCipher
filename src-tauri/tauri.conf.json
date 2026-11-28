@@ -34,6 +34,11 @@
       "msi"
     ],
     "createUpdaterArtifacts": true,
+    "resources": [
+      "resources/pdfium.dll",
+      "resources/PDFIUM_LICENSE.txt",
+      "resources/licenses/*"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

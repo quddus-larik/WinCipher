@@ -37,6 +37,7 @@ rwml = "0.1.5"
 office_oxide = "0.1.16"
 dxpdf = "0.8.1"
 docxide-pdf = "0.21.2"
+pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

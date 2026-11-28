@@ -2,12 +2,16 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flacenc::component::BitRepr;
 use flacenc::error::Verify;
-use image::ImageFormat;
+use image::{DynamicImage, ImageFormat};
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -20,7 +24,19 @@ struct ConversionState {
     files: Mutex<HashMap<String, StoredFile>>,
 }
 
+#[derive(Default)]
+struct PdfState {
+    documents: Mutex<HashMap<String, StoredPdf>>,
+}
+
+#[derive(Clone)]
 struct StoredFile {
+    file_name: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct StoredPdf {
     file_name: String,
     bytes: Vec<u8>,
 }
@@ -31,6 +47,21 @@ struct ConvertedFile {
     id: String,
     file_name: String,
     size: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfDocumentInfo {
+    token: String,
+    file_name: String,
+    page_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfPagePreview {
+    page_number: usize,
+    data: String,
 }
 
 struct DecodedAudio {
@@ -169,6 +200,78 @@ fn unique_output_path(folder: &Path, file_name: &str) -> PathBuf {
     }
 
     unreachable!()
+}
+
+static PDF_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn next_pdf_token() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let counter = PDF_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    format!("pdf-{timestamp}-{counter}")
+}
+
+fn pdf_page_output_name(file_name: &str, page_number: usize, extension: &str) -> String {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("converted");
+
+    format!("{stem}_page_{page_number}.{extension}")
+}
+
+fn create_pdfium(app: &tauri::AppHandle) -> Result<Pdfium, String> {
+    let mut directories = Vec::<PathBuf>::new();
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        directories.push(resource_dir.clone());
+        directories.push(resource_dir.join("resources"));
+    }
+
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(parent) = executable.parent() {
+            directories.push(parent.to_path_buf());
+            directories.push(parent.join("resources"));
+        }
+    }
+
+    directories.push(PathBuf::from("."));
+
+    for directory in directories {
+        let library_path = Pdfium::pdfium_platform_library_name_at_path(&directory);
+
+        if library_path.exists() {
+            if let Ok(bindings) = Pdfium::bind_to_library(&library_path) {
+                return Ok(Pdfium::new(bindings));
+            }
+        }
+    }
+
+    Pdfium::bind_to_system_library().map(Pdfium::new).map_err(|error| {
+        format!(
+            "PDFium could not be loaded. Make sure pdfium.dll is bundled with WinCipher. {error}"
+        )
+    })
+}
+
+fn encode_image(image: DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> {
+    let mut output = Cursor::new(Vec::new());
+
+    match format {
+        ImageFormat::Jpeg => image
+            .into_rgb8()
+            .write_to(&mut output, format)
+            .map_err(|error| format!("Could not encode the image: {error}"))?,
+        _ => image
+            .write_to(&mut output, format)
+            .map_err(|error| format!("Could not encode the image: {error}"))?,
+    }
+
+    Ok(output.into_inner())
 }
 
 fn decode_audio(file_name: &str, data: Vec<u8>) -> Result<DecodedAudio, String> {
@@ -855,6 +958,219 @@ async fn convert_document(
 }
 
 #[tauri::command]
+async fn prepare_pdf(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PdfState>,
+    file_name: String,
+    data: String,
+) -> Result<PdfDocumentInfo, String> {
+    let extension = Path::new(&file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if extension != "pdf" {
+        return Err("Only PDF files can be prepared for conversion.".to_string());
+    }
+
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|error| format!("Could not read the PDF data: {error}"))?;
+    let token = next_pdf_token();
+    let pdfium = create_pdfium(&app)?;
+
+    let page_count = {
+        let document = pdfium
+            .load_pdf_from_byte_slice(&bytes, None)
+            .map_err(|error| format!("Could not open the PDF: {error}"))?;
+        usize::from(document.pages().len())
+    };
+
+    state
+        .documents
+        .lock()
+        .map_err(|_| "The PDF store is unavailable.".to_string())?
+        .insert(
+            token.clone(),
+            StoredPdf {
+                file_name: file_name.clone(),
+                bytes,
+            },
+        );
+
+    Ok(PdfDocumentInfo {
+        token,
+        file_name,
+        page_count,
+    })
+}
+
+#[tauri::command]
+async fn get_pdf_page_previews(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PdfState>,
+    token: String,
+) -> Result<Vec<PdfPagePreview>, String> {
+    let stored = state
+        .documents
+        .lock()
+        .map_err(|_| "The PDF store is unavailable.".to_string())?
+        .get(&token)
+        .cloned()
+        .ok_or_else(|| "The PDF could not be found. Please try again.".to_string())?;
+
+    let app_handle = app.clone();
+
+    let previews = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<PdfPagePreview>, String> {
+        let pdfium = create_pdfium(&app_handle)?;
+        let document = pdfium
+            .load_pdf_from_byte_slice(&stored.bytes, None)
+            .map_err(|error| format!("Could not open the PDF: {error}"))?;
+        let config = PdfRenderConfig::new()
+            .set_target_width(320)
+            .set_maximum_height(320);
+        let mut previews = Vec::new();
+
+        for (index, page) in document.pages().iter().enumerate() {
+            let image = page
+                .render_with_config(&config)
+                .map_err(|error| format!("Could not render PDF page {}: {error}", index + 1))?
+                .as_image();
+            let bytes = encode_image(image, ImageFormat::Jpeg)?;
+
+            previews.push(PdfPagePreview {
+                page_number: index + 1,
+                data: STANDARD.encode(bytes),
+            });
+        }
+
+        Ok(previews)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    Ok(previews)
+}
+
+#[tauri::command]
+async fn convert_pdf(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ConversionState>,
+    pdf_state: tauri::State<'_, PdfState>,
+    token: String,
+    target_format: String,
+    pages: Vec<usize>,
+    ids: Vec<String>,
+) -> Result<Vec<ConvertedFile>, String> {
+    if pages.is_empty() {
+        return Err("Select at least one PDF page to export.".to_string());
+    }
+
+    if ids.len() != pages.len() {
+        return Err("The PDF page and output identifiers do not match.".to_string());
+    }
+
+    let (image_format, extension) = parse_target_format(&target_format)?;
+    let stored = pdf_state
+        .documents
+        .lock()
+        .map_err(|_| "The PDF store is unavailable.".to_string())?
+        .get(&token)
+        .cloned()
+        .ok_or_else(|| "The PDF could not be found. Please try again.".to_string())?;
+
+    let mut requests = Vec::<(usize, String)>::new();
+
+    for (page_number, id) in pages.into_iter().zip(ids) {
+        if page_number == 0 {
+            return Err("PDF page numbers start at 1.".to_string());
+        }
+
+        if requests.iter().any(|(existing, _)| *existing == page_number) {
+            continue;
+        }
+
+        requests.push((page_number, id));
+    }
+
+    let file_name = stored.file_name.clone();
+    let bytes = stored.bytes;
+    let app_handle = app.clone();
+
+    let rendered = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(String, String, Vec<u8>)>, String> {
+        let pdfium = create_pdfium(&app_handle)?;
+        let document = pdfium
+            .load_pdf_from_byte_slice(&bytes, None)
+            .map_err(|error| format!("Could not open the PDF: {error}"))?;
+        let page_count = document.pages().len();
+        let config = PdfRenderConfig::new()
+            .set_target_width(2000)
+            .set_maximum_height(2000);
+        let mut rendered = Vec::new();
+
+        for (page_number, id) in requests {
+            if page_number > usize::from(page_count) {
+                return Err(format!(
+                    "Page {page_number} does not exist in this PDF ({page_count} pages)."
+                ));
+            }
+
+            let page_index = u16::try_from(page_number - 1)
+                .map_err(|_| format!("Page {page_number} is outside the supported PDF page range."))?;
+            let page = document
+                .pages()
+                .get(page_index)
+                .map_err(|error| format!("Could not open PDF page {page_number}: {error}"))?;
+            let image = page
+                .render_with_config(&config)
+                .map_err(|error| format!("Could not render PDF page {page_number}: {error}"))?
+                .as_image();
+            let output = encode_image(image, image_format)?;
+            let output_name = pdf_page_output_name(&file_name, page_number, extension);
+
+            rendered.push((id, output_name, output));
+        }
+
+        Ok(rendered)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let mut converted = Vec::new();
+    let mut store = state
+        .files
+        .lock()
+        .map_err(|_| "The conversion store is unavailable.".to_string())?;
+
+    for (id, file_name, bytes) in rendered {
+        let size = bytes.len() as u64;
+
+        store.insert(
+            id.clone(),
+            StoredFile {
+                file_name: file_name.clone(),
+                bytes,
+            },
+        );
+        converted.push(ConvertedFile {
+            id,
+            file_name,
+            size,
+        });
+    }
+
+    Ok(converted)
+}
+
+#[tauri::command]
+fn discard_pdf(state: tauri::State<'_, PdfState>, token: String) {
+    if let Ok(mut documents) = state.documents.lock() {
+        documents.remove(&token);
+    }
+}
+
+#[tauri::command]
 async fn save_converted_files(
     state: tauri::State<'_, ConversionState>,
     ids: Vec<String>,
@@ -920,11 +1236,16 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(ConversionState::default())
+        .manage(PdfState::default())
         .invoke_handler(tauri::generate_handler![
             greet,
             convert_image,
             convert_audio,
             convert_document,
+            prepare_pdf,
+            get_pdf_page_previews,
+            convert_pdf,
+            discard_pdf,
             save_converted_files,
             discard_converted_file
         ])
@@ -936,8 +1257,10 @@ pub fn run() {
 mod tests {
     use super::{
         DecodedAudio, decode_audio, encode_aac, encode_aiff, encode_flac, encode_m4a, encode_mp3,
-        encode_wav,
+        encode_wav, pdf_page_output_name,
     };
+    use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
+    use std::path::Path;
 
     #[test]
     fn audio_round_trips_through_all_encoders() {
@@ -1026,5 +1349,45 @@ mod tests {
             .expect("convert docx to pdf");
 
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn pdf_pages_render_to_images() {
+        assert_eq!(
+            pdf_page_output_name("report.pdf", 2, "png"),
+            "report_page_2.png"
+        );
+
+        let pdfium_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium.dll");
+        let pdfium = Pdfium::new(
+            Pdfium::bind_to_library(&pdfium_path).expect("bind to bundled PDFium library"),
+        );
+
+        let model = rwml::DocBuilder::new()
+            .heading(1, "WinCipher")
+            .paragraph("PDF rendering works.")
+            .build();
+        let docx = rwml::write_docx(&model);
+        let pdf = docxide_pdf::convert_docx_bytes_to_pdf_bytes(&docx)
+            .or_else(|_| dxpdf::convert(&docx))
+            .expect("convert docx to pdf");
+
+        let document = pdfium
+            .load_pdf_from_byte_slice(&pdf, None)
+            .expect("load generated pdf");
+        assert!(document.pages().len() > 0);
+
+        let config = PdfRenderConfig::new()
+            .set_target_width(2000)
+            .set_maximum_height(2000);
+        let page = document.pages().get(0).expect("get first pdf page");
+        let image = page
+            .render_with_config(&config)
+            .expect("render pdf page")
+            .as_image();
+
+        assert!(image.width() > 0);
+        assert!(image.width() <= 2000);
+        assert!(image.height() <= 2000);
     }
 }

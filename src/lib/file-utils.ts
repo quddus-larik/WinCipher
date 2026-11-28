@@ -10,6 +10,8 @@ const audioFileExtensions = new Set([
 
 const documentFileExtensions = new Set(["doc", "docx"]);
 
+const pdfFileExtensions = new Set(["pdf"]);
+
 export function getFileExtension(fileName: string) {
     const lastDotIndex = fileName.lastIndexOf(".");
     return lastDotIndex > 0 ? fileName.slice(lastDotIndex + 1).toLowerCase() : "";
@@ -29,6 +31,10 @@ export function isDocumentFile(file: File) {
         || documentFileExtensions.has(getFileExtension(file.name));
 }
 
+export function isPdfFile(file: File) {
+    return file.type === "application/pdf" || pdfFileExtensions.has(getFileExtension(file.name));
+}
+
 export function isSupportedFile(file: File) {
-    return isImageFile(file) || isAudioFile(file) || isDocumentFile(file);
+    return isImageFile(file) || isAudioFile(file) || isDocumentFile(file) || isPdfFile(file);
 }

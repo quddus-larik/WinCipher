@@ -8,10 +8,10 @@ import {FileListTable} from "@/components/file-list-table";
 import {UploadPrompt} from "@/components/upload-prompt";
 import {TitleBar} from "@/components/title-bar";
 import {useFileUpload} from "@/hooks/use-file-upload";
+import {PdfPagePicker} from "@/components/ui/windows/pdf-page-picker";
 
 
-
-function App() {
+function MainApp() {
     const [isWorking, setIsWorking] = useState(false);
     const {
         files,
@@ -40,7 +40,7 @@ function App() {
                     <UploadPrompt isDraggingFile={isDraggingFile}/>
                 )}
                 <input ref={fileInputRef} type="file"
-                       accept="image/*,audio/*,.mp3,.wav,.wave,.flac,.aac,.m4a,.ogg,.oga,.aiff,.aif,.aifc,.caf,.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                       accept="image/*,audio/*,.mp3,.wav,.wave,.flac,.aac,.m4a,.ogg,.oga,.aiff,.aif,.aifc,.caf,.doc,.docx,.pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
                        multiple disabled={isWorking}
                        className={"hidden"} onChange={handleFileInputChange}/>
 
@@ -61,6 +61,11 @@ function App() {
             </main>
         </div>
     );
+}
+
+function App() {
+    const isPdfPagePicker = new URLSearchParams(window.location.search).get("window") === "pdf-page-picker";
+    return isPdfPagePicker ? <PdfPagePicker/> : <MainApp/>;
 }
 
 export default App;
