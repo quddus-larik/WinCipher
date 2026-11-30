@@ -38,6 +38,8 @@ type RowConversion = {
     target: string | null;
     status: ConversionStatus;
     progress: number;
+    pdfToken: string | null;
+    selectedPages: number[];
     outputIds: string[];
     outputNames: string[];
     saving: boolean;
@@ -55,6 +57,8 @@ const emptyRow: RowConversion = {
     target: null,
     status: "idle",
     progress: 0,
+    pdfToken: null,
+    selectedPages: [],
     outputIds: [],
     outputNames: [],
     saving: false,
@@ -200,12 +204,16 @@ function ConvertCell({
                          file,
                          target,
                          disabled,
+                         selectedPageCount,
                          onTargetChange,
+                         onSelectPages,
                      }: {
     file: File;
     target: string | null;
     disabled: boolean;
+    selectedPageCount: number;
     onTargetChange: (target: string | null) => void;
+    onSelectPages: () => void;
 }) {
     const pdfFormat = getPdfFormat(file);
     const imageFormat = pdfFormat ? null : getImageFormat(file);
@@ -257,6 +265,19 @@ function ConvertCell({
                     </ComboboxList>
                 </ComboboxContent>
             </Combobox>
+            {pdfFormat ? (
+                <Button
+                    variant={"secondary"}
+                    size={"sm"}
+                    isDisabled={disabled}
+                    onPress={onSelectPages}
+                    aria-label={selectedPageCount > 0
+                        ? `${selectedPageCount} PDF page${selectedPageCount === 1 ? "" : "s"} selected`
+                        : "Select the PDF pages to export"}
+                >
+                    Select Pages
+                </Button>
+            ) : null}
         </div>
     );
 }
@@ -307,6 +328,77 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         });
     };
 
+    const selectPdfPages = async (file: File, fileId: string) => {
+        if (isBusy) return;
+
+        if (!isTauri()) {
+            updateRow(fileId, {
+                error: "Page selection is only available in the desktop app.",
+            });
+            return;
+        }
+
+        const current = rows[fileId] ?? emptyRow;
+        let preparedToken: string | null = null;
+
+        setConversionCount((count) => count + 1);
+        updateRow(fileId, {error: null});
+
+        try {
+            const data = await readFileAsBase64(file, () => {
+            });
+            const prepared = await invoke<PdfDocumentInfo>("prepare_pdf", {
+                fileName: file.name,
+                data,
+            });
+            preparedToken = prepared.token;
+
+            const pages = await openPdfPagePicker({
+                ...prepared,
+                target: current.target ?? "PNG",
+            });
+
+            if (!pages || pages.length === 0) {
+                void invoke("discard_pdf", {token: preparedToken}).catch(() => {
+                });
+                return;
+            }
+
+            if (current.pdfToken) {
+                void invoke("discard_pdf", {token: current.pdfToken}).catch(() => {
+                });
+            }
+
+            for (const outputId of current.outputIds) {
+                void invoke("discard_converted_file", {id: outputId}).catch(() => {
+                });
+            }
+
+            updateRow(fileId, {
+                status: "idle",
+                progress: 0,
+                pdfToken: preparedToken,
+                selectedPages: pages,
+                outputIds: [],
+                outputNames: [],
+                saving: false,
+                savedPaths: [],
+                error: null,
+            });
+            preparedToken = null;
+        } catch (error) {
+            if (preparedToken) {
+                void invoke("discard_pdf", {token: preparedToken}).catch(() => {
+                });
+            }
+            updateRow(fileId, {
+                error: getErrorMessage(error, "Could not select PDF pages."),
+            });
+        } finally {
+            setConversionCount((count) => Math.max(0, count - 1));
+        }
+    };
+
     const convertOne = async (file: File, fileId: string, target: string) => {
         if (!isTauri()) {
             updateRow(fileId, {
@@ -318,7 +410,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         }
 
         let progressTimer: number | undefined;
-        let pdfToken: string | null = null;
+        const current = rows[fileId] ?? emptyRow;
 
         updateRow(fileId, {
             status: "converting",
@@ -330,6 +422,32 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         });
 
         try {
+            if (isPdfFile(file)) {
+                if (!current.pdfToken || current.selectedPages.length === 0) {
+                    throw new Error("Select the PDF pages before converting.");
+                }
+
+                updateRow(fileId, {progress: 70});
+
+                const ids = current.selectedPages.map(() => createId());
+                const results = await invoke<ConvertedFile[]>("convert_pdf", {
+                    token: current.pdfToken,
+                    targetFormat: target,
+                    pages: current.selectedPages,
+                    ids,
+                });
+
+                updateRow(fileId, {
+                    status: "converted",
+                    progress: 100,
+                    outputIds: results.map((result) => result.id),
+                    outputNames: results.map((result) => result.fileName),
+                    savedPaths: [],
+                    error: null,
+                });
+                return;
+            }
+
             const data = await readFileAsBase64(file, (percent) => {
                 updateRow(fileId, {progress: Math.max(1, Math.round(percent * 0.35))});
             });
@@ -350,45 +468,6 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                     };
                 });
             }, 300);
-
-            if (isPdfFile(file)) {
-                const prepared = await invoke<PdfDocumentInfo>("prepare_pdf", {
-                    fileName: file.name,
-                    data,
-                });
-                pdfToken = prepared.token;
-                updateRow(fileId, {progress: 55});
-
-                const pages = await openPdfPagePicker({
-                    ...prepared,
-                    target,
-                });
-
-                if (!pages || pages.length === 0) {
-                    updateRow(fileId, {status: "idle", progress: 0, error: null});
-                    return;
-                }
-
-                updateRow(fileId, {progress: 70});
-
-                const ids = pages.map(() => createId());
-                const results = await invoke<ConvertedFile[]>("convert_pdf", {
-                    token: prepared.token,
-                    targetFormat: target,
-                    pages,
-                    ids,
-                });
-
-                updateRow(fileId, {
-                    status: "converted",
-                    progress: 100,
-                    outputIds: results.map((result) => result.id),
-                    outputNames: results.map((result) => result.fileName),
-                    savedPaths: [],
-                    error: null,
-                });
-                return;
-            }
 
             const command = isAudioFile(file)
                 ? "convert_audio"
@@ -420,11 +499,6 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             if (progressTimer !== undefined) {
                 window.clearInterval(progressTimer);
-            }
-
-            if (pdfToken) {
-                void invoke("discard_pdf", {token: pdfToken}).catch(() => {
-                });
             }
         }
     };
@@ -548,9 +622,14 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         if (isBusy) return;
 
         const fileId = getFileId(file);
-        const outputIds = rows[fileId]?.outputIds ?? [];
+        const row = rows[fileId] ?? emptyRow;
 
-        for (const outputId of outputIds) {
+        if (row.pdfToken) {
+            void invoke("discard_pdf", {token: row.pdfToken}).catch(() => {
+            });
+        }
+
+        for (const outputId of row.outputIds) {
             void invoke("discard_converted_file", {id: outputId}).catch(() => {
             });
         }
@@ -646,7 +725,9 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                                     file={file}
                                     target={row.target}
                                     disabled={isBusy}
+                                    selectedPageCount={row.selectedPages.length}
                                     onTargetChange={(target) => changeTarget(fileId, target)}
+                                    onSelectPages={() => void selectPdfPages(file, fileId)}
                                 />
                             </TableCell>
                             <TableCell className="text-right">{formatFileSize(file.size)}</TableCell>
