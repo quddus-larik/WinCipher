@@ -33,6 +33,11 @@
       "nsis",
       "msi"
     ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    },
     "createUpdaterArtifacts": true,
     "resources": [
       "resources/pdfium.dll",

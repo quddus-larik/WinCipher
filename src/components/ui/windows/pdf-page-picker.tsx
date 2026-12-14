@@ -101,6 +101,7 @@ export function PdfPagePicker() {
     const params = useMemo(() => new URLSearchParams(window.location.search), []);
     const token = params.get("token") ?? "";
     const target = params.get("target") ?? "PNG";
+    const isContextMenu = params.get("mode") === "context-menu";
 
     const [previews, setPreviews] = useState<PdfPagePreview[]>([]);
     const [selectedPages, setSelectedPages] = useState<Set<number>>(() => new Set());
@@ -167,17 +168,28 @@ export function PdfPagePicker() {
         setIsExporting(true);
 
         try {
-            await emitTo("main", PDF_PAGE_SELECTION_EVENT, {
-                token,
-                pages: Array.from(currentSelected).sort((a, b) => a - b),
-            });
+            const pages = Array.from(currentSelected).sort((a, b) => a - b);
+
+            if (isContextMenu) {
+                await invoke("export_context_pdf_pages", {
+                    token,
+                    targetFormat: target,
+                    pages,
+                });
+            } else {
+                await emitTo("main", PDF_PAGE_SELECTION_EVENT, {
+                    token,
+                    pages,
+                });
+            }
+
             await closeWindow();
         } catch (reason) {
             setError(getErrorMessage(reason, "Could not send the selected pages."));
             isExportingRef.current = false;
             setIsExporting(false);
         }
-    }, [token]);
+    }, [isContextMenu, target, token]);
 
     const handleExportPress = useCallback(() => {
         void handleExport();
