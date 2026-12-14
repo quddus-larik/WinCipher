@@ -35,7 +35,13 @@
     ],
     "windows": {
       "nsis": {
+        "headerImage": "../public/nsis-horizontal.bmp",
+        "sidebarImage": "../public/nsis-vertical.bmp",
         "installerHooks": "windows/hooks.nsh"
+      },
+      "wix": {
+        "bannerPath": "../public/wix-horizontal.bmp",
+        "dialogImagePath": "../public/wix-vertical.bmp"
       }
     },
     "createUpdaterArtifacts": true,
