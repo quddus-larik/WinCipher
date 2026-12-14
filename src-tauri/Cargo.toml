@@ -1,6 +1,6 @@
 [package]
 name = "win-cipher"
-version = "1.2.0"
+version = "1.2.1"
 description = "Fast, private, offline image, audio, and document conversion for Windows."
 authors = ["you"]
 edition = "2024"
