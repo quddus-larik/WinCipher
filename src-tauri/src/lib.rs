@@ -805,7 +805,7 @@ fn run_context_pdf_picker(file_path: PathBuf, display_target: &'static str) {
     }
 
     let picker_url = format!(
-        "/?window=pdf-page-picker&mode=context-menu&token={token}&fileName={}&target={}",
+        "index.html?window=pdf-page-picker&mode=context-menu&token={token}&fileName={}&target={}",
         encode_query_component(&file_name),
         encode_query_component(display_target),
     );
@@ -813,6 +813,9 @@ fn run_context_pdf_picker(file_path: PathBuf, display_target: &'static str) {
 
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
+
+    #[cfg(dev)]
+    configure_dev_pdf_picker_url(&mut context);
 
     build_tauri_builder()
         .manage(ConversionState::default())
@@ -835,6 +838,105 @@ fn run_context_pdf_picker(file_path: PathBuf, display_target: &'static str) {
         })
         .run(context)
         .expect("error while running PDF page picker");
+}
+
+#[cfg(dev)]
+fn configure_dev_pdf_picker_url(context: &mut tauri::Context<tauri::Wry>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    if let Some(dev_url) = context.config().build.dev_url.as_ref() {
+        if let (Some(host), Some(port)) = (dev_url.host_str(), dev_url.port_or_known_default()) {
+            if let Ok(addrs) = (host, port).to_socket_addrs() {
+                for addr in addrs {
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    let dist_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist");
+    if !dist_dir.join("index.html").is_file() {
+        return;
+    }
+
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(local_addr) = listener.local_addr() else {
+        return;
+    };
+    let Ok(fallback_url) = tauri::Url::parse(&format!("http://{local_addr}")) else {
+        return;
+    };
+
+    context.config_mut().build.dev_url = Some(fallback_url);
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let dist_root = dist_dir.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(&stream);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    return;
+                }
+
+                let raw_target = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let rel_path = raw_target
+                    .split(&['?', '#'])
+                    .next()
+                    .unwrap_or("/")
+                    .trim_start_matches('/');
+
+                let mut target_path = dist_root.clone();
+                if rel_path.is_empty() {
+                    target_path.push("index.html");
+                } else {
+                    for component in Path::new(rel_path).components() {
+                        if let std::path::Component::Normal(part) = component {
+                            target_path.push(part);
+                        }
+                    }
+                }
+
+                if !target_path.is_file() {
+                    target_path = dist_root.join("index.html");
+                }
+
+                let Ok(body) = std::fs::read(&target_path) else {
+                    return;
+                };
+
+                let content_type = match target_path.extension().and_then(|e| e.to_str()) {
+                    Some("html") => "text/html; charset=utf-8",
+                    Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+                    Some("css") => "text/css; charset=utf-8",
+                    Some("woff2") => "font/woff2",
+                    Some("svg") => "image/svg+xml",
+                    Some("png") => "image/png",
+                    Some("ico") => "image/x-icon",
+                    Some("json") => "application/json",
+                    _ => "application/octet-stream",
+                };
+
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+
+                let mut writer = stream;
+                let _ = writer.write_all(header.as_bytes());
+                let _ = writer.write_all(&body);
+            });
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
