@@ -1,3 +1,4 @@
+import {memo} from "react";
 import {FileAddIcon, FileAttachmentIcon} from "@hugeicons/core-free-icons";
 import {HugeiconsIcon} from "@hugeicons/react";
 
@@ -5,13 +6,16 @@ type UploadPromptProps = {
     isDraggingFile: boolean;
 };
 
-export function UploadPrompt({isDraggingFile}: UploadPromptProps) {
+const dragIcon = <HugeiconsIcon icon={FileAddIcon} className={"size-20"}/>;
+const idleIcon = <HugeiconsIcon icon={FileAttachmentIcon} className={"size-20"}/>;
+const dragLabel = <p className={"text-sm text-muted-foreground"}>Drop it here</p>;
+const idleLabel = <p className={"text-sm text-muted-foreground"}>Drag & Drop your files</p>;
+
+export const UploadPrompt = memo(function UploadPrompt({isDraggingFile}: UploadPromptProps) {
     return (
         <>
-            <HugeiconsIcon icon={isDraggingFile ? FileAddIcon : FileAttachmentIcon} className={"size-20"}/>
-            <p className={"text-sm text-muted-foreground"}>
-                {isDraggingFile ? "Drop it here" : "Drag & Drop your files"}
-            </p>
+            {isDraggingFile ? dragIcon : idleIcon}
+            {isDraggingFile ? dragLabel : idleLabel}
         </>
     );
-}
+});

@@ -7,7 +7,14 @@ const supportedTargetFormats = new Set([
     "PNG", "JPG/JPEG", "WEBP", "BMP", "GIF", "TIFF", "ICO", "AVIF",
 ]);
 
-const imageConversions = conversionFilesData.conversions.image;
+const imageConversionOptionsByFormat = new Map<string, string[]>(
+    conversionFilesData.conversions.image.map((conversion) => [
+        conversion.source_format,
+        conversion.possible_conversions.filter((format) => supportedTargetFormats.has(format)),
+    ]),
+);
+
+const emptyConversionOptions: string[] = [];
 
 export function getImageFormat(file: File) {
     if (!isImageFile(file)) return null;
@@ -31,7 +38,5 @@ export function getImageFormat(file: File) {
 }
 
 export function getImageConversionOptions(sourceFormat: string) {
-    return (imageConversions.find(
-        (conversion) => conversion.source_format === sourceFormat,
-    )?.possible_conversions ?? []).filter((format) => supportedTargetFormats.has(format));
+    return imageConversionOptionsByFormat.get(sourceFormat) ?? emptyConversionOptions;
 }

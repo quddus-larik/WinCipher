@@ -1,4 +1,6 @@
-import {useEffect, useState} from "react";
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import type {DragEvent} from "react";
+import type {Key} from "react-aria-components";
 import {invoke, isTauri} from "@tauri-apps/api/core";
 import {Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter} from "@/components/ui/table";
 import {
@@ -23,7 +25,7 @@ import {getAudioConversionOptions, getAudioFormat} from "@/lib/audio-utils";
 import {getDocumentConversionOptions, getDocumentFormat} from "@/lib/document-utils";
 import {getPdfConversionOptions, getPdfFormat} from "@/lib/pdf-utils";
 import {isAudioFile, isDocumentFile, isPdfFile, isSupportedFile} from "@/lib/file-utils";
-import {openPdfPagePicker, type PdfDocumentInfo} from "@/components/ui/windows/pdf-page-picker-window";
+import type {PdfDocumentInfo} from "@/components/ui/windows/pdf-page-picker-window";
 
 
 type FileListTableProps = {
@@ -68,6 +70,28 @@ const emptyRow: RowConversion = {
 
 const sizeUnits = ["B", "KB", "MB", "GB", "TB"];
 const sizeFormatter = new Intl.NumberFormat("en", {maximumFractionDigits: 1});
+const checkIcon = <HugeiconsIcon size={18} icon={CheckIcon}/>;
+const arrowRightIcon = <HugeiconsIcon size={16} icon={ArrowRight02Icon}/>;
+const cancelIcon = <HugeiconsIcon icon={Cancel01Icon} size={16}/>;
+const tableHeader = (
+    <TableHeader>
+        <TableHead isRowHeader>Name</TableHead>
+        <TableHead>Convert</TableHead>
+        <TableHead className="text-right">Size</TableHead>
+        <TableHead className="text-right">Actions</TableHead>
+    </TableHeader>
+);
+
+function ignoreError() {
+}
+
+function preventDragStart(event: DragEvent<HTMLImageElement>) {
+    event.preventDefault();
+}
+
+function renderEmptyFormats() {
+    return <ComboboxEmpty>No formats found.</ComboboxEmpty>;
+}
 
 function formatFileSize(bytes: number) {
     let size = bytes;
@@ -160,7 +184,36 @@ function truncateFileName(fileName: string) {
     return `${baseName.slice(0, visibleBaseLength)}…${extension}`;
 }
 
-function FilePreview({file}: { file: File }) {
+function resolveConversionMetadata(file: File) {
+    const pdfFormat = getPdfFormat(file);
+    const imageFormat = pdfFormat ? null : getImageFormat(file);
+    const audioFormat = pdfFormat || imageFormat ? null : getAudioFormat(file);
+    const documentFormat = pdfFormat || imageFormat || audioFormat ? null : getDocumentFormat(file);
+    const sourceFormat = pdfFormat ?? imageFormat ?? audioFormat ?? documentFormat;
+
+    if (!sourceFormat) {
+        return {sourceFormat: null, isPdf: false, options: [] as string[], fallbackLabel: getFileType(file)};
+    }
+
+    const options = pdfFormat
+        ? getPdfConversionOptions(pdfFormat)
+        : imageFormat
+            ? getImageConversionOptions(imageFormat)
+            : audioFormat
+                ? getAudioConversionOptions(audioFormat)
+                : documentFormat
+                    ? getDocumentConversionOptions(documentFormat)
+                    : [];
+
+    return {
+        sourceFormat,
+        isPdf: Boolean(pdfFormat),
+        options,
+        fallbackLabel: sourceFormat,
+    };
+}
+
+const FilePreview = memo(function FilePreview({file}: { file: File }) {
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
     const [hasError, setHasError] = useState(false);
 
@@ -178,6 +231,8 @@ function FilePreview({file}: { file: File }) {
         return () => URL.revokeObjectURL(objectUrl);
     }, [file]);
 
+    const handleError = useCallback(() => setHasError(true), []);
+
     if (previewUrl && !hasError) {
         return (
             <img
@@ -185,78 +240,118 @@ function FilePreview({file}: { file: File }) {
                 alt={file.name}
                 className={"h-8 w-auto rounded-sm object-contain select-none"}
                 draggable={false}
-                onDragStart={(event) => event.preventDefault()}
-                onError={() => setHasError(true)}
+                onDragStart={preventDragStart}
+                onError={handleError}
             />
         );
     }
 
+    const fallbackLabel = isPdfFile(file)
+        ? "PDF"
+        : isAudioFile(file)
+            ? "AU"
+            : isDocumentFile(file)
+                ? "DOC"
+                : "CN";
+
     return (
         <Avatar>
             <AvatarFallback className={"rounded-sm"}>
-                {isPdfFile(file) ? "PDF" : isAudioFile(file) ? "AU" : isDocumentFile(file) ? "DOC" : "CN"}
+                {fallbackLabel}
             </AvatarFallback>
         </Avatar>
     );
-}
+});
 
-function ConvertCell({
-                         file,
-                         target,
-                         disabled,
-                         selectedPageCount,
-                         onTargetChange,
-                         onSelectPages,
-                     }: {
+const FileNameCellContent = memo(function FileNameCellContent({
+                                                                  file,
+                                                                  isCompleted,
+                                                                  progress,
+                                                                  error,
+                                                              }: {
     file: File;
+    isCompleted: boolean;
+    progress: number;
+    error: string | null;
+}) {
+    const truncatedName = useMemo(() => truncateFileName(file.name), [file.name]);
+
+    return (
+        <>
+            <FilePreview file={file}/>
+            <div className={"flex min-w-0 flex-col gap-1"}>
+                <span title={file.name} className={"flex gap-1 items-center"}>
+                    {truncatedName}
+                    {isCompleted ? checkIcon : null}
+                </span>
+                <div className={"flex items-center gap-1.5"}>
+                    <Progress
+                        aria-label={`${file.name} conversion progress`}
+                        value={progress}
+                        className="w-24"
+                    />
+                </div>
+                {error ? (
+                    <span
+                        className={"max-w-40 truncate text-[10px] text-destructive"}
+                        title={error}
+                    >
+                        {error}
+                    </span>
+                ) : null}
+            </div>
+        </>
+    );
+});
+
+const ConvertCell = memo(function ConvertCell({
+                                                  file,
+                                                  fileId,
+                                                  target,
+                                                  disabled,
+                                                  selectedPageCount,
+                                                  onTargetChange,
+                                                  onSelectPages,
+                                              }: {
+    file: File;
+    fileId: string;
     target: string | null;
     disabled: boolean;
     selectedPageCount: number;
-    onTargetChange: (target: string | null) => void;
-    onSelectPages: () => void;
+    onTargetChange: (fileId: string, target: string | null) => void;
+    onSelectPages: (file: File, fileId: string) => void;
 }) {
-    const pdfFormat = getPdfFormat(file);
-    const imageFormat = pdfFormat ? null : getImageFormat(file);
-    const audioFormat = pdfFormat || imageFormat ? null : getAudioFormat(file);
-    const documentFormat = pdfFormat || imageFormat || audioFormat ? null : getDocumentFormat(file);
-    const sourceFormat = pdfFormat ?? imageFormat ?? audioFormat ?? documentFormat;
+    const {sourceFormat, isPdf, options, fallbackLabel} = useMemo(
+        () => resolveConversionMetadata(file),
+        [file],
+    );
 
-    if (!sourceFormat) {
-        return <span>{getFileType(file)}</span>;
-    }
+    const handleSelectionChange = useCallback((key: Key | null) => {
+        onTargetChange(fileId, key == null ? null : String(key));
+    }, [fileId, onTargetChange]);
 
-    const options = pdfFormat
-        ? getPdfConversionOptions(pdfFormat)
-        : imageFormat
-            ? getImageConversionOptions(imageFormat)
-            : audioFormat
-                ? getAudioConversionOptions(audioFormat)
-                : documentFormat
-                    ? getDocumentConversionOptions(documentFormat)
-                    : [];
+    const handleSelectPagesPress = useCallback(() => {
+        onSelectPages(file, fileId);
+    }, [file, fileId, onSelectPages]);
 
-    if (options.length === 0) {
-        return <span>{sourceFormat}</span>;
+    if (!sourceFormat || options.length === 0) {
+        return <span>{fallbackLabel}</span>;
     }
 
     return (
         <div className={"flex items-center gap-2"}>
             <Badge className={"rounded-sm"} variant={"secondary"}>{sourceFormat}</Badge>
-            <HugeiconsIcon size={16} icon={ArrowRight02Icon}/>
+            {arrowRightIcon}
             <Combobox
                 allowsEmptyCollection
                 aria-label={`Convert ${sourceFormat} to`}
                 selectedKey={target}
-                onSelectionChange={(key) => onTargetChange(key == null ? null : String(key))}
+                onSelectionChange={handleSelectionChange}
                 isDisabled={disabled}
             >
                 <ComboboxInput placeholder={"Convert to"} className={"w-22"} disabled={disabled}/>
                 <ComboboxContent>
-                    <ComboboxList
-                        renderEmptyState={() => (
-                            <ComboboxEmpty>No formats found.</ComboboxEmpty>
-                        )}
-                    >
+                    <ComboboxList renderEmptyState={renderEmptyFormats}>
                         {options.map((option) => (
                             <ComboboxItem key={option} id={option}>
                                 {option}
@@ -265,12 +360,12 @@ function ConvertCell({
                     </ComboboxList>
                 </ComboboxContent>
             </Combobox>
-            {pdfFormat ? (
+            {isPdf ? (
                 <Button
                     variant={"secondary"}
                     size={"sm"}
                     isDisabled={disabled}
-                    onPress={onSelectPages}
+                    onPress={handleSelectPagesPress}
                     aria-label={selectedPageCount > 0
                         ? `${selectedPageCount} PDF page${selectedPageCount === 1 ? "" : "s"} selected`
                         : "Select the PDF pages to export"}
@@ -280,14 +375,99 @@ function ConvertCell({
             ) : null}
         </div>
     );
-}
+});
+
+const FileSizeText = memo(function FileSizeText({size}: { size: number }) {
+    return <>{formatFileSize(size)}</>;
+});
+
+const ActionsCellContent = memo(function ActionsCellContent({
+                                                                file,
+                                                                fileId,
+                                                                status,
+                                                                saving,
+                                                                hasTarget,
+                                                                hasOutputs,
+                                                                isBusy,
+                                                                onConvert,
+                                                                onSave,
+                                                                onRemove,
+                                                            }: {
+    file: File;
+    fileId: string;
+    status: ConversionStatus;
+    saving: boolean;
+    hasTarget: boolean;
+    hasOutputs: boolean;
+    isBusy: boolean;
+    onConvert: (file: File) => void;
+    onSave: (fileId: string) => void;
+    onRemove: (file: File) => void;
+}) {
+    const isConverted = status === "converted";
+    const actionLabel = status === "converting"
+        ? "Converting…"
+        : saving
+            ? "Saving…"
+            : isConverted
+                ? "Save"
+                : "Convert";
+    const actionDisabled = isBusy || (isConverted
+        ? !hasOutputs
+        : !hasTarget || !isSupportedFile(file));
+
+    const handleActionPress = useCallback(() => {
+        if (isConverted) {
+            onSave(fileId);
+        } else {
+            onConvert(file);
+        }
+    }, [file, fileId, isConverted, onConvert, onSave]);
+
+    const handleRemovePress = useCallback(() => {
+        onRemove(file);
+    }, [file, onRemove]);
+
+    return (
+        <div className={"flex items-center justify-end gap-1"}>
+            <Button
+                variant={"secondary"}
+                size={"sm"}
+                isDisabled={actionDisabled}
+                onPress={handleActionPress}
+            >
+                {actionLabel}
+            </Button>
+            <Button
+                variant={"secondary"}
+                size={"icon-sm"}
+                isDisabled={isBusy}
+                aria-label={`Remove ${file.name}`}
+                onPress={handleRemovePress}
+            >
+                {cancelIcon}
+            </Button>
+        </div>
+    );
+});
 
 export function FileListTable({files, onRemove, onBusyChange}: FileListTableProps) {
     const [rows, setRows] = useState<Record<string, RowConversion>>({});
     const [conversionCount, setConversionCount] = useState(0);
     const [saveCount, setSaveCount] = useState(0);
     const isBusy = conversionCount > 0 || saveCount > 0;
-    const totalSize = files.reduce((total, file) => total + file.size, 0);
+
+    const rowsRef = useRef(rows);
+    rowsRef.current = rows;
+    const isBusyRef = useRef(isBusy);
+    isBusyRef.current = isBusy;
+    const filesRef = useRef(files);
+    filesRef.current = files;
+
+    const totalSize = useMemo(
+        () => files.reduce((total, file) => total + file.size, 0),
+        [files],
+    );
 
     useEffect(() => {
         onBusyChange?.(isBusy);
@@ -297,7 +477,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         return () => onBusyChange?.(false);
     }, [onBusyChange]);
 
-    const updateRow = (fileId: string, patch: Partial<RowConversion>) => {
+    const updateRow = useCallback((fileId: string, patch: Partial<RowConversion>) => {
         setRows((previousRows) => ({
             ...previousRows,
             [fileId]: {
@@ -306,14 +486,13 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                 ...patch,
             },
         }));
-    };
+    }, []);
 
-    const changeTarget = (fileId: string, target: string | null) => {
-        const outputIds = rows[fileId]?.outputIds ?? [];
+    const changeTarget = useCallback((fileId: string, target: string | null) => {
+        const outputIds = rowsRef.current[fileId]?.outputIds ?? [];
 
         for (const outputId of outputIds) {
-            void invoke("discard_converted_file", {id: outputId}).catch(() => {
-            });
+            void invoke("discard_converted_file", {id: outputId}).catch(ignoreError);
         }
 
         updateRow(fileId, {
@@ -326,10 +505,10 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             savedPaths: [],
             error: null,
         });
-    };
+    }, [updateRow]);
 
-    const selectPdfPages = async (file: File, fileId: string) => {
-        if (isBusy) return;
+    const selectPdfPages = useCallback(async (file: File, fileId: string) => {
+        if (isBusyRef.current) return;
 
         if (!isTauri()) {
             updateRow(fileId, {
@@ -338,15 +517,17 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             return;
         }
 
-        const current = rows[fileId] ?? emptyRow;
+        const current = rowsRef.current[fileId] ?? emptyRow;
         let preparedToken: string | null = null;
 
         setConversionCount((count) => count + 1);
         updateRow(fileId, {error: null});
 
         try {
-            const data = await readFileAsBase64(file, () => {
-            });
+            const [data, {openPdfPagePicker}] = await Promise.all([
+                readFileAsBase64(file, ignoreError),
+                import("@/components/ui/windows/pdf-page-picker-window"),
+            ]);
             const prepared = await invoke<PdfDocumentInfo>("prepare_pdf", {
                 fileName: file.name,
                 data,
@@ -359,19 +540,18 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             });
 
             if (!pages || pages.length === 0) {
-                void invoke("discard_pdf", {token: preparedToken}).catch(() => {
-                });
+                void invoke("discard_pdf", {token: preparedToken}).catch(ignoreError);
                 return;
             }
 
-            if (current.pdfToken) {
-                void invoke("discard_pdf", {token: current.pdfToken}).catch(() => {
-                });
+            const latestRow = rowsRef.current[fileId] ?? emptyRow;
+
+            if (latestRow.pdfToken) {
+                void invoke("discard_pdf", {token: latestRow.pdfToken}).catch(ignoreError);
             }
 
-            for (const outputId of current.outputIds) {
-                void invoke("discard_converted_file", {id: outputId}).catch(() => {
-                });
+            for (const outputId of latestRow.outputIds) {
+                void invoke("discard_converted_file", {id: outputId}).catch(ignoreError);
             }
 
             updateRow(fileId, {
@@ -388,8 +568,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
             preparedToken = null;
         } catch (error) {
             if (preparedToken) {
-                void invoke("discard_pdf", {token: preparedToken}).catch(() => {
-                });
+                void invoke("discard_pdf", {token: preparedToken}).catch(ignoreError);
             }
             updateRow(fileId, {
                 error: getErrorMessage(error, "Could not select PDF pages."),
@@ -397,9 +576,13 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             setConversionCount((count) => Math.max(0, count - 1));
         }
-    };
+    }, [updateRow]);
 
-    const convertOne = async (file: File, fileId: string, target: string) => {
+    const handleSelectPdfPages = useCallback((file: File, fileId: string) => {
+        void selectPdfPages(file, fileId);
+    }, [selectPdfPages]);
+
+    const convertOne = useCallback(async (file: File, fileId: string, target: string) => {
         if (!isTauri()) {
             updateRow(fileId, {
                 status: "error",
@@ -410,7 +593,7 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         }
 
         let progressTimer: number | undefined;
-        const current = rows[fileId] ?? emptyRow;
+        const current = rowsRef.current[fileId] ?? emptyRow;
 
         updateRow(fileId, {
             status: "converting",
@@ -448,8 +631,12 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                 return;
             }
 
+            let lastReadProgress = 0;
             const data = await readFileAsBase64(file, (percent) => {
-                updateRow(fileId, {progress: Math.max(1, Math.round(percent * 0.35))});
+                const nextProgress = Math.max(1, Math.round(percent * 0.35));
+                if (nextProgress === lastReadProgress) return;
+                lastReadProgress = nextProgress;
+                updateRow(fileId, {progress: nextProgress});
             });
 
             updateRow(fileId, {progress: 40});
@@ -501,13 +688,13 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
                 window.clearInterval(progressTimer);
             }
         }
-    };
+    }, [updateRow]);
 
-    const convertRow = async (file: File) => {
-        if (isBusy) return;
+    const convertRow = useCallback(async (file: File) => {
+        if (isBusyRef.current) return;
 
         const fileId = getFileId(file);
-        const target = rows[fileId]?.target;
+        const target = rowsRef.current[fileId]?.target;
 
         if (!target || !isSupportedFile(file)) return;
 
@@ -518,14 +705,19 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             setConversionCount((count) => Math.max(0, count - 1));
         }
-    };
+    }, [convertOne]);
 
-    const convertAll = async () => {
-        if (isBusy) return;
+    const handleConvertRow = useCallback((file: File) => {
+        void convertRow(file);
+    }, [convertRow]);
 
-        const pendingRows = files.flatMap((file) => {
+    const convertAll = useCallback(async () => {
+        if (isBusyRef.current) return;
+
+        const currentRows = rowsRef.current;
+        const pendingRows = filesRef.current.flatMap((file) => {
             const fileId = getFileId(file);
-            const row = rows[fileId];
+            const row = currentRows[fileId];
 
             if (!row?.target || row.status === "converted" || !isSupportedFile(file)) {
                 return [];
@@ -545,9 +737,9 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             setConversionCount((count) => Math.max(0, count - 1));
         }
-    };
+    }, [convertOne]);
 
-    const markSaving = (outputIds: string[], saving: boolean, error?: string) => {
+    const markSaving = useCallback((outputIds: string[], saving: boolean, error?: string) => {
         const idSet = new Set(outputIds);
 
         setRows((previousRows) => {
@@ -565,10 +757,10 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
 
             return nextRows;
         });
-    };
+    }, []);
 
-    const saveFiles = async (outputIds: string[]) => {
-        if (isBusy || outputIds.length === 0) return;
+    const saveFiles = useCallback(async (outputIds: string[]) => {
+        if (isBusyRef.current || outputIds.length === 0) return;
 
         setSaveCount((count) => count + 1);
         markSaving(outputIds, true);
@@ -608,30 +800,28 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         } finally {
             setSaveCount((count) => Math.max(0, count - 1));
         }
-    };
+    }, [markSaving]);
 
-    const saveRow = (fileId: string) => {
-        const outputIds = rows[fileId]?.outputIds ?? [];
+    const saveRow = useCallback((fileId: string) => {
+        const outputIds = rowsRef.current[fileId]?.outputIds ?? [];
 
         if (outputIds.length > 0) {
             void saveFiles(outputIds);
         }
-    };
+    }, [saveFiles]);
 
-    const handleRemove = (file: File) => {
-        if (isBusy) return;
+    const handleRemove = useCallback((file: File) => {
+        if (isBusyRef.current) return;
 
         const fileId = getFileId(file);
-        const row = rows[fileId] ?? emptyRow;
+        const row = rowsRef.current[fileId] ?? emptyRow;
 
         if (row.pdfToken) {
-            void invoke("discard_pdf", {token: row.pdfToken}).catch(() => {
-            });
+            void invoke("discard_pdf", {token: row.pdfToken}).catch(ignoreError);
         }
 
         for (const outputId of row.outputIds) {
-            void invoke("discard_converted_file", {id: outputId}).catch(() => {
-            });
+            void invoke("discard_converted_file", {id: outputId}).catch(ignoreError);
         }
 
         setRows((previousRows) => {
@@ -641,15 +831,22 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
         });
 
         onRemove?.(file);
-    };
+    }, [onRemove]);
 
-    const convertedOutputIds = files
-        .flatMap((file) => rows[getFileId(file)]?.outputIds ?? []);
+    const convertedOutputIds: string[] = [];
+    let hasPendingConversions = false;
 
-    const hasPendingConversions = files.some((file) => {
+    for (const file of files) {
         const row = rows[getFileId(file)];
-        return Boolean(row?.target) && row.status !== "converted" && isSupportedFile(file);
-    });
+        if (row) {
+            if (row.outputIds.length > 0) {
+                convertedOutputIds.push(...row.outputIds);
+            }
+            if (!hasPendingConversions && row.target && row.status !== "converted" && isSupportedFile(file)) {
+                hasPendingConversions = true;
+            }
+        }
+    }
 
     const footerLabel = conversionCount > 0
         ? "Converting…"
@@ -671,92 +868,50 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
 
     return (
         <Table aria-label="Uploaded files">
-            <TableHeader>
-                <TableHead isRowHeader>Name</TableHead>
-                <TableHead>Convert</TableHead>
-                <TableHead className="text-right">Size</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-            </TableHeader>
+            {tableHeader}
             <TableBody>
-                {files.map((file, index) => {
+                {files.map((file) => {
                     const fileId = getFileId(file);
                     const row = rows[fileId] ?? emptyRow;
-                    const isConverted = row.status === "converted";
-                    const actionLabel = row.status === "converting"
-                        ? "Converting…"
-                        : row.saving
-                            ? "Saving…"
-                            : isConverted
-                                ? "Save"
-                                : "Convert";
-                    const actionDisabled = isBusy || (isConverted
-                        ? row.outputIds.length === 0
-                        : !row.target || !isSupportedFile(file));
+                    const isCompleted = row.status === "converted" && row.progress === 100;
 
                     return (
-                        <TableRow key={`${file.name}-${file.lastModified}-${index}`}>
+                        <TableRow key={fileId}>
                             <TableCell className="font-medium flex gap-2 items-center">
-                                <FilePreview file={file}/>
-                                <div className={"flex min-w-0 flex-col gap-1"}>
-                                    <span title={file.name} className={"flex gap-1 items-center"}>{truncateFileName(file.name)}
-                                        {isConverted && row.progress === 100  ? (
-                                            <HugeiconsIcon size={18} icon={CheckIcon}/>
-                                        ) : null}
-                                    </span>
-                                    <div className={"flex items-center gap-1.5"}>
-                                        <Progress
-                                            aria-label={`${file.name} conversion progress`}
-                                            value={row.progress}
-                                            className="w-24"
-                                        />
-                                    </div>
-                                    {row.error ? (
-                                        <span
-                                            className={"max-w-40 truncate text-[10px] text-destructive"}
-                                            title={row.error}
-                                        >
-                                            {row.error}
-                                        </span>
-                                    ) : null}
-                                </div>
+                                <FileNameCellContent
+                                    file={file}
+                                    isCompleted={isCompleted}
+                                    progress={row.progress}
+                                    error={row.error}
+                                />
                             </TableCell>
                             <TableCell>
                                 <ConvertCell
                                     file={file}
+                                    fileId={fileId}
                                     target={row.target}
                                     disabled={isBusy}
                                     selectedPageCount={row.selectedPages.length}
-                                    onTargetChange={(target) => changeTarget(fileId, target)}
-                                    onSelectPages={() => void selectPdfPages(file, fileId)}
+                                    onTargetChange={changeTarget}
+                                    onSelectPages={handleSelectPdfPages}
                                 />
                             </TableCell>
-                            <TableCell className="text-right">{formatFileSize(file.size)}</TableCell>
+                            <TableCell className="text-right">
+                                <FileSizeText size={file.size}/>
+                            </TableCell>
                             <TableCell className={"text-right"}>
-                                <div className={"flex items-center justify-end gap-1"}>
-                                    <Button
-                                        variant={"secondary"}
-                                        size={"sm"}
-                                        isDisabled={actionDisabled}
-                                        onPress={() => {
-                                            if (isConverted) {
-                                                saveRow(fileId);
-                                            } else {
-                                                void convertRow(file);
-                                            }
-                                        }}
-                                    >
-                                        {actionLabel}
-                                    </Button>
-                                    <Button
-                                        variant={"secondary"}
-                                        size={"icon-sm"}
-                                        isDisabled={isBusy}
-                                        aria-label={`Remove ${file.name}`}
-                                        onPress={() => handleRemove(file)}
-                                    >
-                                        <HugeiconsIcon icon={Cancel01Icon} size={16}/>
-                                    </Button>
-                                </div>
+                                <ActionsCellContent
+                                    file={file}
+                                    fileId={fileId}
+                                    status={row.status}
+                                    saving={row.saving}
+                                    hasTarget={Boolean(row.target)}
+                                    hasOutputs={row.outputIds.length > 0}
+                                    isBusy={isBusy}
+                                    onConvert={handleConvertRow}
+                                    onSave={saveRow}
+                                    onRemove={handleRemove}
+                                />
                             </TableCell>
                         </TableRow>
                     );

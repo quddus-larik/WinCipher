@@ -1,4 +1,5 @@
-import {useEffect, useMemo, useRef, useState} from "react";
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import type {DragEvent, MouseEvent} from "react";
 import {invoke} from "@tauri-apps/api/core";
 import {emitTo} from "@tauri-apps/api/event";
 import {getCurrentWindow} from "@tauri-apps/api/window";
@@ -15,16 +16,90 @@ import {Field} from "@/components/ui/field.tsx";
 import {Label} from "@/components/ui/label.tsx";
 import {Separator} from "@/components/ui/separator.tsx";
 
+const headerTitle = <h1 className={"text-lg font-semibold"}>Select pages</h1>;
+const headerSubtitle = <p className={"text-sm"}>Select PDF pages to export as image.</p>;
+const pdfBadge = <Badge variant={"secondary"}>PDF</Badge>;
+const arrowIcon = <HugeiconsIcon icon={ArrowRight02Icon} size={20}/>;
+const selectAllLabel = <Label htmlFor={"select-pages"}>Select all</Label>;
+const separator = <Separator/>;
+const loadingView = (
+    <div className={"flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground"}>
+        Rendering page previews…
+    </div>
+);
+
+function preventContextMenu(event: MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+}
+
+function preventDragStart(event: DragEvent<HTMLImageElement>) {
+    event.preventDefault();
+}
+
+function stopPropagation(event: MouseEvent<HTMLSpanElement>) {
+    event.stopPropagation();
+}
+
+function closeWindow() {
+    return getCurrentWindow().close();
+}
+
+function handleCancelPress() {
+    void closeWindow();
+}
+
 function getErrorMessage(error: unknown, fallback: string) {
     if (typeof error === "string") return error;
     if (error instanceof Error) return error.message;
     return fallback;
 }
 
+const PdfPageCard = memo(function PdfPageCard({
+                                                  pageNumber,
+                                                  data,
+                                                  isSelected,
+                                                  onToggle,
+                                              }: {
+    pageNumber: number;
+    data: string;
+    isSelected: boolean;
+    onToggle: (pageNumber: number) => void;
+}) {
+    const handleToggle = useCallback(() => {
+        onToggle(pageNumber);
+    }, [onToggle, pageNumber]);
+
+    return (
+        <div
+            onClick={handleToggle}
+            className={`flex cursor-pointer flex-col gap-2 rounded-md border p-2 transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_196px] ${isSelected
+                ? "border-primary bg-primary/5"
+                : "border-border hover:bg-accent/40"}`}
+        >
+            <img
+                src={`data:image/jpeg;base64,${data}`}
+                alt={`Preview of page ${pageNumber}`}
+                className={"h-36 w-full rounded-sm bg-white object-contain select-none"}
+                draggable={false}
+                onDragStart={preventDragStart}
+            />
+            <div className={"flex items-center gap-2"}>
+                <span onClick={stopPropagation}>
+                    <Checkbox
+                        isSelected={isSelected}
+                        onChange={handleToggle}
+                        aria-label={`Select page ${pageNumber}`}
+                    />
+                </span>
+                <span className={"text-sm"}>Page {pageNumber}</span>
+            </div>
+        </div>
+    );
+});
+
 export function PdfPagePicker() {
     const params = useMemo(() => new URLSearchParams(window.location.search), []);
     const token = params.get("token") ?? "";
-    // const fileName = params.get("fileName") ?? "document.pdf";
     const target = params.get("target") ?? "PNG";
 
     const [previews, setPreviews] = useState<PdfPagePreview[]>([]);
@@ -33,6 +108,10 @@ export function PdfPagePicker() {
     const [isExporting, setIsExporting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const didLoad = useRef(false);
+    const selectedPagesRef = useRef(selectedPages);
+    selectedPagesRef.current = selectedPages;
+    const isExportingRef = useRef(isExporting);
+    isExportingRef.current = isExporting;
 
     useEffect(() => {
         if (didLoad.current) return;
@@ -55,10 +134,14 @@ export function PdfPagePicker() {
             .finally(() => setIsLoading(false));
     }, [token]);
 
+    const allPageNumbers = useMemo(
+        () => previews.map((preview) => preview.pageNumber),
+        [previews],
+    );
     const allSelected = previews.length > 0 && selectedPages.size === previews.length;
     const someSelected = selectedPages.size > 0 && !allSelected;
 
-    const togglePage = (pageNumber: number) => {
+    const togglePage = useCallback((pageNumber: number) => {
         setSelectedPages((previous) => {
             const next = new Set(previous);
 
@@ -70,46 +153,51 @@ export function PdfPagePicker() {
 
             return next;
         });
-    };
+    }, []);
 
-    const closeWindow = async () => {
-        await getCurrentWindow().close();
-    };
+    const handleSelectAllChange = useCallback((isSelected: boolean) => {
+        setSelectedPages(isSelected ? new Set(allPageNumbers) : new Set());
+    }, [allPageNumbers]);
 
-    const handleExport = async () => {
-        if (selectedPages.size === 0 || isExporting) return;
+    const handleExport = useCallback(async () => {
+        const currentSelected = selectedPagesRef.current;
+        if (currentSelected.size === 0 || isExportingRef.current) return;
+
+        isExportingRef.current = true;
         setIsExporting(true);
 
         try {
             await emitTo("main", PDF_PAGE_SELECTION_EVENT, {
                 token,
-                pages: Array.from(selectedPages).sort((a, b) => a - b),
+                pages: Array.from(currentSelected).sort((a, b) => a - b),
             });
             await closeWindow();
         } catch (reason) {
             setError(getErrorMessage(reason, "Could not send the selected pages."));
+            isExportingRef.current = false;
             setIsExporting(false);
         }
-    };
+    }, [token]);
+
+    const handleExportPress = useCallback(() => {
+        void handleExport();
+    }, [handleExport]);
 
     return (
         <div
             className={"flex h-svh w-full flex-col gap-4 bg-background p-5 text-foreground"}
-            onContextMenu={(event) => event.preventDefault()}
+            onContextMenu={preventContextMenu}
         >
             <div className={"flex flex-col"}>
                 <div className={"flex justify-between items-center"}>
-                    <h1 className={"text-lg font-semibold"}>Select pages</h1>
+                    {headerTitle}
                     <div className={"flex gap-1 items-center mt-2"}>
-                        <Badge variant={"secondary"}>PDF</Badge>
-                        <HugeiconsIcon icon={ArrowRight02Icon} size={20}/>
+                        {pdfBadge}
+                        {arrowIcon}
                         <Badge variant={"secondary"}>{target}</Badge>
                     </div>
                 </div>
-                <p className={"text-sm"}>Select PDF pages to export as image.</p>
-                {/*<p className={"truncate text-sm text-muted-foreground"} title={fileName}>*/}
-                {/*    {fileName} → {target}*/}
-                {/*</p>*/}
+                {headerSubtitle}
             </div>
 
             <div className={"flex items-center justify-between w-full"}>
@@ -120,17 +208,15 @@ export function PdfPagePicker() {
                         isSelected={allSelected}
                         isIndeterminate={someSelected}
                         isDisabled={isLoading || previews.length === 0}
-                        onChange={(isSelected) => {
-                            setSelectedPages(isSelected ? new Set(previews.map((preview) => preview.pageNumber)) : new Set());
-                        }}
+                        onChange={handleSelectAllChange}
                     />
-                    <Label htmlFor={"select-pages"}>Select all</Label>
+                    {selectAllLabel}
                 </Field>
                 <span className={"text-xs text-muted-foreground shrink-0"}>
                     {selectedPages.size} of {previews.length} selected
                 </span>
             </div>
-            <Separator/>
+            {separator}
 
             {error ? (
                 <div
@@ -140,49 +226,29 @@ export function PdfPagePicker() {
             ) : null}
 
             {isLoading ? (
-                <div className={"flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground"}>
-                    Rendering page previews…
-                </div>
+                loadingView
             ) : (
                 <div
                     className={"grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(140px,1fr))] content-start gap-3 overflow-y-auto"}>
                     {previews.map((preview) => (
-                        <div
+                        <PdfPageCard
                             key={preview.pageNumber}
-                            onClick={() => togglePage(preview.pageNumber)}
-                            className={`flex cursor-pointer flex-col gap-2 rounded-md border p-2 transition-colors ${selectedPages.has(preview.pageNumber)
-                                ? "border-primary bg-primary/5"
-                                : "border-border hover:bg-accent/40"}`}
-                        >
-                            <img
-                                src={`data:image/jpeg;base64,${preview.data}`}
-                                alt={`Preview of page ${preview.pageNumber}`}
-                                className={"h-36 w-full rounded-sm bg-white object-contain select-none"}
-                                draggable={false}
-                                onDragStart={(event) => event.preventDefault()}
-                            />
-                            <div className={"flex items-center gap-2"}>
-                                <span onClick={(event) => event.stopPropagation()}>
-                                    <Checkbox
-                                        isSelected={selectedPages.has(preview.pageNumber)}
-                                        onChange={() => togglePage(preview.pageNumber)}
-                                        aria-label={`Select page ${preview.pageNumber}`}
-                                    />
-                                </span>
-                                <span className={"text-sm"}>Page {preview.pageNumber}</span>
-                            </div>
-                        </div>
+                            pageNumber={preview.pageNumber}
+                            data={preview.data}
+                            isSelected={selectedPages.has(preview.pageNumber)}
+                            onToggle={togglePage}
+                        />
                     ))}
                 </div>
             )}
 
             <div className={"flex items-center justify-end gap-2 border-t border-border pt-3"}>
-                <Button variant={"secondary"} isDisabled={isExporting} onPress={() => void closeWindow()}>
+                <Button variant={"secondary"} isDisabled={isExporting} onPress={handleCancelPress}>
                     Cancel
                 </Button>
                 <Button
                     isDisabled={isLoading || selectedPages.size === 0 || isExporting}
-                    onPress={() => void handleExport()}
+                    onPress={handleExportPress}
                 >
                     {isExporting ? "Exporting…" : `Export ${selectedPages.size} page${selectedPages.size === 1 ? "" : "s"}`}
                 </Button>

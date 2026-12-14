@@ -5,7 +5,16 @@ export {isAudioFile};
 
 const supportedTargetFormats = new Set(["WAV", "FLAC", "MP3", "AAC", "M4A", "AIFF"]);
 
-const audioConversions = conversionFilesData.conversions.audio;
+const audioConversionOptionsByFormat = new Map<string, string[]>(
+    conversionFilesData.conversions.audio.map((conversion) => [
+        conversion.source_format,
+        conversion.possible_conversions.filter(
+            (format) => supportedTargetFormats.has(format) && format !== conversion.source_format,
+        ),
+    ]),
+);
+
+const emptyConversionOptions: string[] = [];
 
 const audioFormatAliases: Record<string, string> = {
     mp3: "MP3",
@@ -47,11 +56,5 @@ export function getAudioFormat(file: File) {
 }
 
 export function getAudioConversionOptions(sourceFormat: string) {
-    const conversions = audioConversions.find(
-        (conversion) => conversion.source_format === sourceFormat,
-    )?.possible_conversions ?? [];
-
-    return conversions.filter(
-        (format) => supportedTargetFormats.has(format) && format !== sourceFormat,
-    );
+    return audioConversionOptionsByFormat.get(sourceFormat) ?? emptyConversionOptions;
 }

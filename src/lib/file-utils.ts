@@ -36,5 +36,16 @@ export function isPdfFile(file: File) {
 }
 
 export function isSupportedFile(file: File) {
-    return isImageFile(file) || isAudioFile(file) || isDocumentFile(file) || isPdfFile(file);
+    const extension = getFileExtension(file.name);
+    const type = file.type;
+
+    return type.startsWith("image/")
+        || imageFileExtensions.has(extension)
+        || type.startsWith("audio/")
+        || audioFileExtensions.has(extension)
+        || type === "application/msword"
+        || type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        || documentFileExtensions.has(extension)
+        || type === "application/pdf"
+        || pdfFileExtensions.has(extension);
 }

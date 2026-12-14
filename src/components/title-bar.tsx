@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {memo, useCallback, useEffect, useRef, useState} from "react";
 import {
     AlertCircleIcon,
     Cancel01Icon,
@@ -26,8 +26,36 @@ type UpdateDialog = {
     detail: string;
 };
 
+const appTitle = <p className={"text-xs"}>WinCipher</p>;
+const refreshIcon = <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className={"size-3.5"}/>;
+const minimizeIcon = <HugeiconsIcon icon={MinusSignIcon}/>;
+const closeIcon = <HugeiconsIcon icon={Cancel01Icon}/>;
+const alertIcon = (
+    <HugeiconsIcon
+        icon={AlertCircleIcon}
+        strokeWidth={2}
+        className={"size-4 shrink-0"}
+    />
+);
+const dialogFooter = (
+    <DialogFooter>
+        <DialogClose>Close</DialogClose>
+    </DialogFooter>
+);
+
+function ignoreError() {
+}
+
 function getAppWindow() {
     return isTauri() ? getCurrentWindow() : null;
+}
+
+function minimizeAppWindow() {
+    getAppWindow()?.minimize();
+}
+
+function closeAppWindow() {
+    getAppWindow()?.close();
 }
 
 function getErrorMessage(error: unknown) {
@@ -42,7 +70,7 @@ function getErrorMessage(error: unknown) {
     return "An unknown error occurred. Please try again later.";
 }
 
-export function TitleBar() {
+export const TitleBar = memo(function TitleBar() {
     const [update, setUpdate] = useState<Update | null>(null);
     const [isChecking, setIsChecking] = useState(false);
     const [isUpdating, setIsUpdating] = useState(false);
@@ -50,24 +78,26 @@ export function TitleBar() {
 
     const activeRef = useRef(true);
     const updateHandleRef = useRef<Update | null>(null);
+    const isCheckingRef = useRef(false);
+    const isUpdatingRef = useRef(false);
 
-    const closeUpdateHandle = () => {
+    const closeUpdateHandle = useCallback(() => {
         const handle = updateHandleRef.current;
         updateHandleRef.current = null;
 
         if (handle) {
-            void handle.close().catch(() => {
-            });
+            void handle.close().catch(ignoreError);
         }
-    };
+    }, []);
 
-    const showError = (title: string, message: string, error: unknown) => {
+    const showError = useCallback((title: string, message: string, error: unknown) => {
         setDialog({title, message, detail: getErrorMessage(error)});
-    };
+    }, []);
 
-    const runUpdateCheck = async () => {
-        if (isChecking) return;
+    const runUpdateCheck = useCallback(async () => {
+        if (isCheckingRef.current) return;
 
+        isCheckingRef.current = true;
         setIsChecking(true);
         setDialog(null);
         setUpdate(null);
@@ -78,8 +108,7 @@ export function TitleBar() {
 
             if (!activeRef.current) {
                 if (availableUpdate) {
-                    void availableUpdate.close().catch(() => {
-                    });
+                    void availableUpdate.close().catch(ignoreError);
                 }
 
                 return;
@@ -98,11 +127,12 @@ export function TitleBar() {
                 );
             }
         } finally {
+            isCheckingRef.current = false;
             if (activeRef.current) {
                 setIsChecking(false);
             }
         }
-    };
+    }, [closeUpdateHandle, showError]);
 
     useEffect(() => {
         activeRef.current = true;
@@ -112,28 +142,43 @@ export function TitleBar() {
             activeRef.current = false;
             closeUpdateHandle();
         };
-    }, []);
+    }, [runUpdateCheck, closeUpdateHandle]);
 
-    const handleUpdate = async () => {
-        if (!update || isUpdating) return;
+    const handleUpdate = useCallback(async () => {
+        const currentUpdate = updateHandleRef.current;
+        if (!currentUpdate || isUpdatingRef.current) return;
 
+        isUpdatingRef.current = true;
         setIsUpdating(true);
         setDialog(null);
 
         try {
-            await update.downloadAndInstall();
+            await currentUpdate.downloadAndInstall();
             await relaunch();
         } catch (error) {
             console.error("Could not install the WinCipher update.", error);
             showError(
                 "Update failed",
-                `WinCipher could not update to version ${update.version}. Check your connection and try again.`,
+                `WinCipher could not update to version ${currentUpdate.version}. Check your connection and try again.`,
                 error
             );
         } finally {
+            isUpdatingRef.current = false;
             setIsUpdating(false);
         }
-    };
+    }, [showError]);
+
+    const handleCheckPress = useCallback(() => {
+        void runUpdateCheck();
+    }, [runUpdateCheck]);
+
+    const handleUpdatePress = useCallback(() => {
+        void handleUpdate();
+    }, [handleUpdate]);
+
+    const handleDialogOpenChange = useCallback((open: boolean) => {
+        if (!open) setDialog(null);
+    }, []);
 
     return (
         <>
@@ -143,14 +188,14 @@ export function TitleBar() {
                     "flex h-8 w-full shrink-0 select-none items-center justify-between gap-1 border-b border-border/60 bg-background px-1 pl-2"
                 }
             >
-                <p className={"text-xs"}>WinCipher</p>
+                {appTitle}
                 <div>
                     {update ? (
                         <Button
                             aria-label={`Update to version ${update.version}`}
                             size={"sm"}
                             isDisabled={isUpdating}
-                            onPress={handleUpdate}
+                            onPress={handleUpdatePress}
                         >
                             {isUpdating ? "Updating…" : "Update now"}
                         </Button>
@@ -160,9 +205,9 @@ export function TitleBar() {
                             size={"sm"}
                             variant={"ghost"}
                             isDisabled={isChecking || isUpdating}
-                            onPress={() => void runUpdateCheck()}
+                            onPress={handleCheckPress}
                         >
-                            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className={"size-3.5"}/>
+                            {refreshIcon}
                             {isChecking ? "Checking…" : "Check for updates"}
                         </Button>
                     )}
@@ -170,37 +215,31 @@ export function TitleBar() {
                         aria-label={"Minimize"}
                         variant={"ghost"}
                         size={"icon-sm"}
-                        onPress={() => getAppWindow()?.minimize()}
+                        onPress={minimizeAppWindow}
                     >
-                        <HugeiconsIcon icon={MinusSignIcon}/>
+                        {minimizeIcon}
                     </Button>
                     <Button
                         aria-label={"Close"}
                         variant={"ghost"}
                         size={"icon-sm"}
                         className={"hover:bg-destructive/10 hover:text-destructive"}
-                        onPress={() => getAppWindow()?.close()}
+                        onPress={closeAppWindow}
                     >
-                        <HugeiconsIcon icon={Cancel01Icon}/>
+                        {closeIcon}
                     </Button>
                 </div>
             </header>
 
             <Dialog
                 isOpen={dialog !== null}
-                onOpenChange={(open) => {
-                    if (!open) setDialog(null);
-                }}
+                onOpenChange={handleDialogOpenChange}
                 isDismissable={false}
                 showCloseButton={false}
             >
                 <DialogHeader>
                     <div className={"flex items-center gap-2 text-destructive"}>
-                        <HugeiconsIcon
-                            icon={AlertCircleIcon}
-                            strokeWidth={2}
-                            className={"size-4 shrink-0"}
-                        />
+                        {alertIcon}
                         <DialogTitle>{dialog?.title}</DialogTitle>
                     </div>
                     <DialogDescription>{dialog?.message}</DialogDescription>
@@ -208,10 +247,8 @@ export function TitleBar() {
                         {dialog?.detail}
                     </DialogDescription>
                 </DialogHeader>
-                <DialogFooter>
-                    <DialogClose>Close</DialogClose>
-                </DialogFooter>
+                {dialogFooter}
             </Dialog>
         </>
     );
-}
+});

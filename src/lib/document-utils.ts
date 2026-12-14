@@ -5,7 +5,16 @@ export {isDocumentFile};
 
 const supportedTargetFormats = new Set(["DOCX", "MARKDOWN", "HTML", "PDF"]);
 
-const documentConversions = conversionFilesData.conversions.document;
+const documentConversionOptionsByFormat = new Map<string, string[]>(
+    conversionFilesData.conversions.document.map((conversion) => [
+        conversion.source_format,
+        conversion.possible_conversions.filter(
+            (format) => supportedTargetFormats.has(format) && format !== conversion.source_format,
+        ),
+    ]),
+);
+
+const emptyConversionOptions: string[] = [];
 
 const documentFormatAliases: Record<string, string> = {
     doc: "DOC",
@@ -29,11 +38,5 @@ export function getDocumentFormat(file: File) {
 }
 
 export function getDocumentConversionOptions(sourceFormat: string) {
-    const conversions = documentConversions.find(
-        (conversion) => conversion.source_format === sourceFormat,
-    )?.possible_conversions ?? [];
-
-    return conversions.filter(
-        (format) => supportedTargetFormats.has(format) && format !== sourceFormat,
-    );
+    return documentConversionOptionsByFormat.get(sourceFormat) ?? emptyConversionOptions;
 }
