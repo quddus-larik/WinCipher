@@ -5,11 +5,11 @@ use flacenc::error::Verify;
 use image::{DynamicImage, ImageFormat};
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -32,13 +32,13 @@ struct PdfState {
 #[derive(Clone)]
 struct StoredFile {
     file_name: String,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 #[derive(Clone)]
 struct StoredPdf {
     file_name: String,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 #[derive(Serialize)]
@@ -92,34 +92,50 @@ impl AudioTargetFormat {
     }
 }
 
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
 fn parse_target_format(format: &str) -> Result<(ImageFormat, &'static str), String> {
-    match format.trim().to_ascii_uppercase().as_str() {
-        "PNG" => Ok((ImageFormat::Png, "png")),
-        "JPG" | "JPEG" | "JPG/JPEG" => Ok((ImageFormat::Jpeg, "jpg")),
-        "WEBP" => Ok((ImageFormat::WebP, "webp")),
-        "BMP" => Ok((ImageFormat::Bmp, "bmp")),
-        "GIF" => Ok((ImageFormat::Gif, "gif")),
-        "TIFF" | "TIF" => Ok((ImageFormat::Tiff, "tiff")),
-        "ICO" => Ok((ImageFormat::Ico, "ico")),
-        "AVIF" => Ok((ImageFormat::Avif, "avif")),
-        _ => Err(format!("Unsupported target format: {format}")),
+    let trimmed = format.trim();
+
+    if trimmed.eq_ignore_ascii_case("PNG") {
+        Ok((ImageFormat::Png, "png"))
+    } else if trimmed.eq_ignore_ascii_case("JPG")
+        || trimmed.eq_ignore_ascii_case("JPEG")
+        || trimmed.eq_ignore_ascii_case("JPG/JPEG")
+    {
+        Ok((ImageFormat::Jpeg, "jpg"))
+    } else if trimmed.eq_ignore_ascii_case("WEBP") {
+        Ok((ImageFormat::WebP, "webp"))
+    } else if trimmed.eq_ignore_ascii_case("BMP") {
+        Ok((ImageFormat::Bmp, "bmp"))
+    } else if trimmed.eq_ignore_ascii_case("GIF") {
+        Ok((ImageFormat::Gif, "gif"))
+    } else if trimmed.eq_ignore_ascii_case("TIFF") || trimmed.eq_ignore_ascii_case("TIF") {
+        Ok((ImageFormat::Tiff, "tiff"))
+    } else if trimmed.eq_ignore_ascii_case("ICO") {
+        Ok((ImageFormat::Ico, "ico"))
+    } else if trimmed.eq_ignore_ascii_case("AVIF") {
+        Ok((ImageFormat::Avif, "avif"))
+    } else {
+        Err(format!("Unsupported target format: {format}"))
     }
 }
 
 fn parse_audio_target(format: &str) -> Result<AudioTargetFormat, String> {
-    match format.trim().to_ascii_uppercase().as_str() {
-        "WAV" => Ok(AudioTargetFormat::Wav),
-        "FLAC" => Ok(AudioTargetFormat::Flac),
-        "MP3" => Ok(AudioTargetFormat::Mp3),
-        "AAC" => Ok(AudioTargetFormat::Aac),
-        "M4A" | "MP4A" => Ok(AudioTargetFormat::M4a),
-        "AIFF" | "AIF" => Ok(AudioTargetFormat::Aiff),
-        _ => Err(format!("Unsupported audio output format: {format}")),
+    let trimmed = format.trim();
+
+    if trimmed.eq_ignore_ascii_case("WAV") {
+        Ok(AudioTargetFormat::Wav)
+    } else if trimmed.eq_ignore_ascii_case("FLAC") {
+        Ok(AudioTargetFormat::Flac)
+    } else if trimmed.eq_ignore_ascii_case("MP3") {
+        Ok(AudioTargetFormat::Mp3)
+    } else if trimmed.eq_ignore_ascii_case("AAC") {
+        Ok(AudioTargetFormat::Aac)
+    } else if trimmed.eq_ignore_ascii_case("M4A") || trimmed.eq_ignore_ascii_case("MP4A") {
+        Ok(AudioTargetFormat::M4a)
+    } else if trimmed.eq_ignore_ascii_case("AIFF") || trimmed.eq_ignore_ascii_case("AIF") {
+        Ok(AudioTargetFormat::Aiff)
+    } else {
+        Err(format!("Unsupported audio output format: {format}"))
     }
 }
 
@@ -143,12 +159,18 @@ impl DocumentTargetFormat {
 }
 
 fn parse_document_target(format: &str) -> Result<DocumentTargetFormat, String> {
-    match format.trim().to_ascii_uppercase().as_str() {
-        "DOCX" => Ok(DocumentTargetFormat::Docx),
-        "MARKDOWN" | "MD" => Ok(DocumentTargetFormat::Markdown),
-        "HTML" => Ok(DocumentTargetFormat::Html),
-        "PDF" => Ok(DocumentTargetFormat::Pdf),
-        _ => Err(format!("Unsupported document output format: {format}")),
+    let trimmed = format.trim();
+
+    if trimmed.eq_ignore_ascii_case("DOCX") {
+        Ok(DocumentTargetFormat::Docx)
+    } else if trimmed.eq_ignore_ascii_case("MARKDOWN") || trimmed.eq_ignore_ascii_case("MD") {
+        Ok(DocumentTargetFormat::Markdown)
+    } else if trimmed.eq_ignore_ascii_case("HTML") {
+        Ok(DocumentTargetFormat::Html)
+    } else if trimmed.eq_ignore_ascii_case("PDF") {
+        Ok(DocumentTargetFormat::Pdf)
+    } else {
+        Err(format!("Unsupported document output format: {format}"))
     }
 }
 
@@ -224,18 +246,20 @@ fn pdf_page_output_name(file_name: &str, page_number: usize, extension: &str) ->
     format!("{stem}_page_{page_number}.{extension}")
 }
 
-fn create_pdfium(app: &tauri::AppHandle) -> Result<Pdfium, String> {
-    let mut directories = Vec::<PathBuf>::new();
+static PDFIUM_LIBRARY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+fn resolve_pdfium_library_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut directories = Vec::with_capacity(5);
 
     if let Ok(resource_dir) = app.path().resource_dir() {
-        directories.push(resource_dir.clone());
         directories.push(resource_dir.join("resources"));
+        directories.push(resource_dir);
     }
 
     if let Ok(executable) = std::env::current_exe() {
         if let Some(parent) = executable.parent() {
-            directories.push(parent.to_path_buf());
             directories.push(parent.join("resources"));
+            directories.push(parent.to_path_buf());
         }
     }
 
@@ -245,9 +269,17 @@ fn create_pdfium(app: &tauri::AppHandle) -> Result<Pdfium, String> {
         let library_path = Pdfium::pdfium_platform_library_name_at_path(&directory);
 
         if library_path.exists() {
-            if let Ok(bindings) = Pdfium::bind_to_library(&library_path) {
-                return Ok(Pdfium::new(bindings));
-            }
+            return Some(library_path);
+        }
+    }
+
+    None
+}
+
+fn create_pdfium(app: &tauri::AppHandle) -> Result<Pdfium, String> {
+    if let Some(library_path) = PDFIUM_LIBRARY_PATH.get_or_init(|| resolve_pdfium_library_path(app)) {
+        if let Ok(bindings) = Pdfium::bind_to_library(library_path) {
+            return Ok(Pdfium::new(bindings));
         }
     }
 
@@ -308,7 +340,14 @@ fn decode_audio(file_name: &str, data: Vec<u8>) -> Result<DecodedAudio, String> 
         .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
         .map_err(|error| format!("Unsupported audio codec: {error}"))?;
 
-    let mut samples: Vec<f32> = Vec::new();
+    const MAX_INITIAL_SAMPLE_RESERVE: usize = 16_777_216;
+    let initial_capacity = track
+        .num_frames
+        .zip(codec_params.channels.as_ref().map(|channels| channels.count() as u64))
+        .and_then(|(frames, channels)| usize::try_from(frames.saturating_mul(channels)).ok())
+        .map(|count| count.min(MAX_INITIAL_SAMPLE_RESERVE))
+        .unwrap_or(0);
+    let mut samples: Vec<f32> = Vec::with_capacity(initial_capacity);
     let mut sample_rate = 0;
     let mut channels = 0;
 
@@ -369,7 +408,7 @@ fn encode_wav(audio: &DecodedAudio) -> Result<Vec<u8>, String> {
         sample_format: hound::SampleFormat::Int,
     };
 
-    let mut cursor = Cursor::new(Vec::new());
+    let mut cursor = Cursor::new(Vec::with_capacity(44 + audio.samples.len().saturating_mul(2)));
 
     {
         let mut writer = hound::WavWriter::new(&mut cursor, spec)
@@ -490,7 +529,10 @@ fn encode_mp3(audio: &DecodedAudio) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("Could not encode the MP3 file: {error:?}"))?;
     encoder.finish();
 
-    let mut output = Vec::new();
+    let estimated_bytes = (samples.len() / audio.channels)
+        .saturating_mul(bitrate_kbps as usize)
+        / (8 * (audio.sample_rate as usize / 1000).max(1));
+    let mut output = Vec::with_capacity(estimated_bytes.max(1024));
 
     loop {
         match encoder.next_packet() {
@@ -666,26 +708,21 @@ fn encode_m4a(audio: &DecodedAudio) -> Result<Vec<u8>, String> {
         media_conf: mp4::MediaConfig::AacConfig(aac_config),
     };
     let mp4_config = mp4::Mp4Config {
-        major_brand: "M4A "
-            .parse()
-            .map_err(|_| "Could not configure the M4A container.".to_string())?,
+        major_brand: mp4::FourCC { value: *b"M4A " },
         minor_version: 512,
         compatible_brands: vec![
-            "M4A "
-                .parse()
-                .map_err(|_| "Could not configure the M4A container.".to_string())?,
-            "isom"
-                .parse()
-                .map_err(|_| "Could not configure the M4A container.".to_string())?,
-            "mp42"
-                .parse()
-                .map_err(|_| "Could not configure the M4A container.".to_string())?,
+            mp4::FourCC { value: *b"M4A " },
+            mp4::FourCC { value: *b"isom" },
+            mp4::FourCC { value: *b"mp42" },
         ],
         timescale: 1000,
     };
 
-    let mut writer = mp4::Mp4Writer::write_start(Cursor::new(Vec::new()), &mp4_config)
-        .map_err(|error| format!("Could not create the M4A file: {error}"))?;
+    let mut writer = mp4::Mp4Writer::write_start(
+        Cursor::new(Vec::with_capacity(aac.len().saturating_add(4096))),
+        &mp4_config,
+    )
+    .map_err(|error| format!("Could not create the M4A file: {error}"))?;
     writer
         .add_track(&track_config)
         .map_err(|error| format!("Could not write the M4A track: {error}"))?;
@@ -783,32 +820,25 @@ async fn convert_image(
     let extension = Path::new(&file_name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .unwrap_or_default();
 
-    if matches!(extension.as_str(), "heic" | "heif") {
+    if extension.eq_ignore_ascii_case("heic") || extension.eq_ignore_ascii_case("heif") {
         return Err(
             "HEIC/HEIF images are not supported by the image converter yet. Convert them to JPG or PNG first."
                 .to_string(),
         );
     }
 
-    let input = STANDARD
-        .decode(data)
-        .map_err(|error| format!("Could not read image data: {error}"))?;
     let (format, output_extension) = parse_target_format(&target_format)?;
     let output_name = output_file_name(&file_name, output_extension);
 
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let input = STANDARD
+            .decode(data)
+            .map_err(|error| format!("Could not read image data: {error}"))?;
         let image = image::load_from_memory(&input)
             .map_err(|error| format!("Could not decode image: {error}"))?;
-        let mut output = Vec::new();
-
-        image
-            .write_to(&mut Cursor::new(&mut output), format)
-            .map_err(|error| format!("Could not convert image: {error}"))?;
-
-        Ok(output)
+        encode_image(image, format)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -823,7 +853,7 @@ async fn convert_image(
             id.clone(),
             StoredFile {
                 file_name: output_name.clone(),
-                bytes,
+                bytes: Arc::from(bytes),
             },
         );
 
@@ -842,13 +872,13 @@ async fn convert_audio(
     target_format: String,
     data: String,
 ) -> Result<ConvertedFile, String> {
-    let input = STANDARD
-        .decode(data)
-        .map_err(|error| format!("Could not read the audio data: {error}"))?;
     let target = parse_audio_target(&target_format)?;
     let output_name = output_file_name(&file_name, target.extension());
 
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let input = STANDARD
+            .decode(data)
+            .map_err(|error| format!("Could not read the audio data: {error}"))?;
         let audio = decode_audio(&file_name, input)?;
 
         match target {
@@ -873,7 +903,7 @@ async fn convert_audio(
             id.clone(),
             StoredFile {
                 file_name: output_name.clone(),
-                bytes,
+                bytes: Arc::from(bytes),
             },
         );
 
@@ -895,25 +925,25 @@ async fn convert_document(
     let extension = Path::new(&file_name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .unwrap_or_default();
 
-    if !matches!(extension.as_str(), "doc" | "docx") {
+    if !extension.eq_ignore_ascii_case("doc") && !extension.eq_ignore_ascii_case("docx") {
         return Err("Only DOC and DOCX documents can be converted.".to_string());
     }
 
-    let input = STANDARD
-        .decode(data)
-        .map_err(|error| format!("Could not read the document data: {error}"))?;
     let target = parse_document_target(&target_format)?;
 
-    if matches!(target, DocumentTargetFormat::Pdf) && extension != "docx" {
+    if matches!(target, DocumentTargetFormat::Pdf) && !extension.eq_ignore_ascii_case("docx") {
         return Err("PDF output is only available for DOCX files.".to_string());
     }
 
     let output_name = output_file_name(&file_name, target.extension());
 
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let input = STANDARD
+            .decode(data)
+            .map_err(|error| format!("Could not read the document data: {error}"))?;
+
         match target {
             DocumentTargetFormat::Pdf => convert_docx_to_pdf(&input),
             DocumentTargetFormat::Docx => {
@@ -946,7 +976,7 @@ async fn convert_document(
             id.clone(),
             StoredFile {
                 file_name: output_name.clone(),
-                bytes,
+                bytes: Arc::from(bytes),
             },
         );
 
@@ -967,25 +997,31 @@ async fn prepare_pdf(
     let extension = Path::new(&file_name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .unwrap_or_default();
 
-    if extension != "pdf" {
+    if !extension.eq_ignore_ascii_case("pdf") {
         return Err("Only PDF files can be prepared for conversion.".to_string());
     }
 
-    let bytes = STANDARD
-        .decode(data)
-        .map_err(|error| format!("Could not read the PDF data: {error}"))?;
     let token = next_pdf_token();
-    let pdfium = create_pdfium(&app)?;
+    let app_handle = app.clone();
 
-    let page_count = {
-        let document = pdfium
-            .load_pdf_from_byte_slice(&bytes, None)
-            .map_err(|error| format!("Could not open the PDF: {error}"))?;
-        usize::from(document.pages().len())
-    };
+    let (bytes, page_count) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<u8>, usize), String> {
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|error| format!("Could not read the PDF data: {error}"))?;
+        let pdfium = create_pdfium(&app_handle)?;
+        let page_count = {
+            let document = pdfium
+                .load_pdf_from_byte_slice(&bytes, None)
+                .map_err(|error| format!("Could not open the PDF: {error}"))?;
+            usize::from(document.pages().len())
+        };
+
+        Ok((bytes, page_count))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
 
     state
         .documents
@@ -995,7 +1031,7 @@ async fn prepare_pdf(
             token.clone(),
             StoredPdf {
                 file_name: file_name.clone(),
-                bytes,
+                bytes: Arc::from(bytes),
             },
         );
 
@@ -1030,9 +1066,10 @@ async fn get_pdf_page_previews(
         let config = PdfRenderConfig::new()
             .set_target_width(320)
             .set_maximum_height(320);
-        let mut previews = Vec::new();
+        let pages = document.pages();
+        let mut previews = Vec::with_capacity(usize::from(pages.len()));
 
-        for (index, page) in document.pages().iter().enumerate() {
+        for (index, page) in pages.iter().enumerate() {
             let image = page
                 .render_with_config(&config)
                 .map_err(|error| format!("Could not render PDF page {}: {error}", index + 1))?
@@ -1080,21 +1117,20 @@ async fn convert_pdf(
         .cloned()
         .ok_or_else(|| "The PDF could not be found. Please try again.".to_string())?;
 
-    let mut requests = Vec::<(usize, String)>::new();
+    let mut requests = Vec::with_capacity(pages.len());
+    let mut seen_pages = HashSet::with_capacity(pages.len());
 
     for (page_number, id) in pages.into_iter().zip(ids) {
         if page_number == 0 {
             return Err("PDF page numbers start at 1.".to_string());
         }
 
-        if requests.iter().any(|(existing, _)| *existing == page_number) {
-            continue;
+        if seen_pages.insert(page_number) {
+            requests.push((page_number, id));
         }
-
-        requests.push((page_number, id));
     }
 
-    let file_name = stored.file_name.clone();
+    let file_name = stored.file_name;
     let bytes = stored.bytes;
     let app_handle = app.clone();
 
@@ -1107,7 +1143,7 @@ async fn convert_pdf(
         let config = PdfRenderConfig::new()
             .set_target_width(2000)
             .set_maximum_height(2000);
-        let mut rendered = Vec::new();
+        let mut rendered = Vec::with_capacity(requests.len());
 
         for (page_number, id) in requests {
             if page_number > usize::from(page_count) {
@@ -1137,7 +1173,7 @@ async fn convert_pdf(
     .await
     .map_err(|error| error.to_string())??;
 
-    let mut converted = Vec::new();
+    let mut converted = Vec::with_capacity(rendered.len());
     let mut store = state
         .files
         .lock()
@@ -1150,7 +1186,7 @@ async fn convert_pdf(
             id.clone(),
             StoredFile {
                 file_name: file_name.clone(),
-                bytes,
+                bytes: Arc::from(bytes),
             },
         );
         converted.push(ConvertedFile {
@@ -1175,7 +1211,7 @@ async fn save_converted_files(
     state: tauri::State<'_, ConversionState>,
     ids: Vec<String>,
 ) -> Result<Option<Vec<String>>, String> {
-    let files: Vec<(String, Vec<u8>)> = {
+    let files: Vec<(String, Arc<[u8]>)> = {
         let store = state
             .files
             .lock()
@@ -1185,7 +1221,7 @@ async fn save_converted_files(
             .filter_map(|id| {
                 store
                     .get(id)
-                    .map(|file| (file.file_name.clone(), file.bytes.clone()))
+                    .map(|file| (file.file_name.clone(), Arc::clone(&file.bytes)))
             })
             .collect()
     };
@@ -1208,7 +1244,7 @@ async fn save_converted_files(
             for (file_name, bytes) in files {
                 let path = unique_output_path(&folder, &file_name);
 
-                std::fs::write(&path, bytes)
+                std::fs::write(&path, &*bytes)
                     .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
 
                 saved_paths.push(path.to_string_lossy().to_string());
@@ -1238,7 +1274,6 @@ pub fn run() {
         .manage(ConversionState::default())
         .manage(PdfState::default())
         .invoke_handler(tauri::generate_handler![
-            greet,
             convert_image,
             convert_audio,
             convert_document,
