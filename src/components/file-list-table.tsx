@@ -363,7 +363,6 @@ const ConvertCell = memo(function ConvertCell({
             {isPdf ? (
                 <Button
                     variant={"secondary"}
-                    size={"sm"}
                     isDisabled={disabled}
                     onPress={handleSelectPagesPress}
                     aria-label={selectedPageCount > 0
