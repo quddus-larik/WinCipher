@@ -41,7 +41,7 @@
       },
       "wix": {
         "bannerPath": "../public/wix-horizontal.bmp",
-        "dialogImagePath": "../public/wix-vertical.bmp"
+        "dialogImagePath": "../public/wix-horizontal.bmp"
       }
     },
     "createUpdaterArtifacts": true,
