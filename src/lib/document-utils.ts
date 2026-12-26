@@ -3,7 +3,7 @@ import {getFileExtension, isDocumentFile} from "@/lib/file-utils";
 
 export {isDocumentFile};
 
-const supportedTargetFormats = new Set(["DOCX", "MARKDOWN", "HTML", "PDF"]);
+const supportedTargetFormats = new Set(["DOCX", "MARKDOWN", "HTML", "TXT", "PDF"]);
 
 const documentConversionOptionsByFormat = new Map<string, string[]>(
     conversionFilesData.conversions.document.map((conversion) => [
@@ -19,6 +19,11 @@ const emptyConversionOptions: string[] = [];
 const documentFormatAliases: Record<string, string> = {
     doc: "DOC",
     docx: "DOCX",
+    txt: "TXT",
+    md: "MARKDOWN",
+    markdown: "MARKDOWN",
+    html: "HTML",
+    htm: "HTML",
 };
 
 export function getDocumentFormat(file: File) {
@@ -33,6 +38,9 @@ export function getDocumentFormat(file: File) {
     if (file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
         return "DOCX";
     }
+    if (file.type === "text/plain") return "TXT";
+    if (file.type === "text/markdown") return "MARKDOWN";
+    if (file.type === "text/html") return "HTML";
 
     return null;
 }

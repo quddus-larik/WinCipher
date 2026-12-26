@@ -23,7 +23,7 @@ import {Button} from "@/components/ui/button.tsx";
 import {getImageConversionOptions, getImageFormat, isImageFile} from "@/lib/image-utils";
 import {getAudioConversionOptions, getAudioFormat} from "@/lib/audio-utils";
 import {getDocumentConversionOptions, getDocumentFormat} from "@/lib/document-utils";
-import {getPdfConversionOptions, getPdfFormat} from "@/lib/pdf-utils";
+import {getPdfConversionOptions, getPdfFormat, isPdfDocumentTarget} from "@/lib/pdf-utils";
 import {isAudioFile, isDocumentFile, isPdfFile, isSupportedFile} from "@/lib/file-utils";
 import type {PdfDocumentInfo} from "@/components/ui/windows/pdf-page-picker-window";
 
@@ -605,6 +605,36 @@ export function FileListTable({files, onRemove, onBusyChange}: FileListTableProp
 
         try {
             if (isPdfFile(file)) {
+                if (isPdfDocumentTarget(target)) {
+                    updateRow(fileId, {progress: 25});
+                    const outputId = createId();
+                    const data = current.pdfToken
+                        ? null
+                        : await readFileAsBase64(file, (percent) => {
+                            updateRow(fileId, {progress: Math.max(1, Math.round(percent * 0.4))});
+                        });
+                    updateRow(fileId, {progress: 65});
+
+                    const result = await invoke<ConvertedFile>("convert_pdf_to_document", {
+                        id: outputId,
+                        fileName: file.name,
+                        targetFormat: target,
+                        data,
+                        token: current.pdfToken,
+                        pages: current.selectedPages.length > 0 ? current.selectedPages : null,
+                    });
+
+                    updateRow(fileId, {
+                        status: "converted",
+                        progress: 100,
+                        outputIds: [result.id],
+                        outputNames: [result.fileName],
+                        savedPaths: [],
+                        error: null,
+                    });
+                    return;
+                }
+
                 if (!current.pdfToken || current.selectedPages.length === 0) {
                     throw new Error("Select the PDF pages before converting.");
                 }

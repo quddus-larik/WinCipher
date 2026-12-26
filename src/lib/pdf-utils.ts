@@ -3,7 +3,18 @@ import {getFileExtension, isPdfFile} from "@/lib/file-utils";
 
 export {getFileExtension, isPdfFile};
 
-const supportedTargetFormats = new Set(["PNG", "JPG/JPEG"]);
+const pdfImageTargets = new Set([
+    "PNG", "JPG/JPEG", "WEBP", "BMP", "GIF", "TIFF", "TGA", "QOI",
+]);
+
+const pdfDocumentTargets = new Set([
+    "TXT", "MARKDOWN", "HTML", "DOCX",
+]);
+
+const supportedTargetFormats = new Set([
+    ...pdfImageTargets,
+    ...pdfDocumentTargets,
+]);
 
 const pdfConversionOptionsByFormat = new Map<string, string[]>(
     conversionFilesData.conversions.document.map((conversion) => [
@@ -20,4 +31,12 @@ export function getPdfFormat(file: File) {
 
 export function getPdfConversionOptions(sourceFormat: string) {
     return pdfConversionOptionsByFormat.get(sourceFormat) ?? emptyConversionOptions;
+}
+
+export function isPdfDocumentTarget(target: string | null) {
+    return target !== null && pdfDocumentTargets.has(target);
+}
+
+export function isPdfImageTarget(target: string | null) {
+    return target !== null && pdfImageTargets.has(target);
 }

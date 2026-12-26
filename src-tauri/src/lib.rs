@@ -167,15 +167,15 @@ async fn convert_image(
         );
     }
 
-    let (format, output_extension) = converter::parse_target_format(&target_format)?;
-    let output_name = converter::output_file_name(&file_name, output_extension);
+    let target = converter::parse_image_target(&target_format)?;
+    let output_name = converter::output_file_name(&file_name, target.extension());
     let source_name = file_name.clone();
 
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let input = STANDARD
             .decode(data)
             .map_err(|error| format!("Could not read image data: {error}"))?;
-        converter::convert_image_bytes(&source_name, &input, format)
+        converter::convert_image_bytes(&source_name, &input, target)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -255,25 +255,21 @@ async fn convert_document(
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
 
-    if !extension.eq_ignore_ascii_case("doc") && !extension.eq_ignore_ascii_case("docx") {
-        return Err("Only DOC and DOCX documents can be converted.".to_string());
+    if !converter::is_supported_document_extension(extension) {
+        return Err(
+            "Only DOC, DOCX, TXT, Markdown, and HTML documents can be converted.".to_string(),
+        );
     }
 
     let target = converter::parse_document_target(&target_format)?;
-
-    if matches!(target, converter::DocumentTargetFormat::Pdf)
-        && !extension.eq_ignore_ascii_case("docx")
-    {
-        return Err("PDF output is only available for DOCX files.".to_string());
-    }
-
     let output_name = converter::output_file_name(&file_name, target.extension());
+    let source_name = file_name.clone();
 
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let input = STANDARD
             .decode(data)
             .map_err(|error| format!("Could not read the document data: {error}"))?;
-        converter::convert_document_bytes(&input, target)
+        converter::convert_document_bytes(&source_name, &input, target)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -593,6 +589,205 @@ async fn convert_pdf(
     Ok(converted)
 }
 
+fn extract_pdf_text_pages(
+    app_handle: &tauri::AppHandle,
+    bytes: &[u8],
+    selected_pages: Option<&[usize]>,
+) -> Result<Vec<(usize, String)>, String> {
+    let pdfium = create_pdfium(app_handle)?;
+    let document = pdfium
+        .load_pdf_from_byte_slice(bytes, None)
+        .map_err(|error| format!("Could not open the PDF: {error}"))?;
+    let pages = document.pages();
+    let total_pages = usize::from(pages.len());
+    let mut extracted = Vec::with_capacity(selected_pages.map_or(total_pages, <[usize]>::len));
+
+    if let Some(requested) = selected_pages {
+        for &page_number in requested {
+            if page_number == 0 || page_number > total_pages {
+                return Err(format!(
+                    "Page {page_number} does not exist in this PDF ({total_pages} pages)."
+                ));
+            }
+
+            let page_index = u16::try_from(page_number - 1).map_err(|_| {
+                format!("Page {page_number} is outside the supported PDF page range.")
+            })?;
+            let page = pages
+                .get(page_index)
+                .map_err(|error| format!("Could not open PDF page {page_number}: {error}"))?;
+            let text = page
+                .text()
+                .map_err(|error| format!("Could not read text from page {page_number}: {error}"))?
+                .all();
+            extracted.push((page_number, text));
+        }
+    } else {
+        for (index, page) in pages.iter().enumerate() {
+            let page_number = index + 1;
+            let text = page
+                .text()
+                .map_err(|error| format!("Could not read text from page {page_number}: {error}"))?
+                .all();
+            extracted.push((page_number, text));
+        }
+    }
+
+    Ok(extracted)
+}
+
+#[tauri::command]
+async fn convert_pdf_to_document(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ConversionState>,
+    pdf_state: tauri::State<'_, PdfState>,
+    id: String,
+    file_name: String,
+    target_format: String,
+    data: Option<String>,
+    token: Option<String>,
+    pages: Option<Vec<usize>>,
+) -> Result<ConvertedFile, String> {
+    let target = converter::parse_pdf_document_target(&target_format)?;
+    let output_name = converter::output_file_name(&file_name, target.extension());
+
+    let cached_pdf = if let Some(ref pdf_token) = token {
+        pdf_state
+            .documents
+            .lock()
+            .map_err(|_| "The PDF store is unavailable.".to_string())?
+            .get(pdf_token)
+            .cloned()
+    } else {
+        None
+    };
+
+    let selected_pages = pages.and_then(|page_list| {
+        if page_list.is_empty() {
+            return None;
+        }
+        let mut unique = Vec::with_capacity(page_list.len());
+        let mut seen = HashSet::with_capacity(page_list.len());
+        for page_number in page_list {
+            if page_number > 0 && seen.insert(page_number) {
+                unique.push(page_number);
+            }
+        }
+        unique.sort_unstable();
+        if unique.is_empty() { None } else { Some(unique) }
+    });
+
+    let app_handle = app.clone();
+    let source_name = file_name.clone();
+
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let pdf_bytes: Arc<[u8]> = match cached_pdf {
+            Some(stored) => stored.bytes,
+            None => {
+                let encoded = data.ok_or_else(|| "PDF data is required.".to_string())?;
+                let decoded = STANDARD
+                    .decode(encoded)
+                    .map_err(|error| format!("Could not read the PDF data: {error}"))?;
+                Arc::from(decoded)
+            }
+        };
+
+        let extracted = extract_pdf_text_pages(&app_handle, &pdf_bytes, selected_pages.as_deref())?;
+        converter::format_pdf_pages_as_document(&source_name, &extracted, target)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let size = bytes.len() as u64;
+
+    state
+        .files
+        .lock()
+        .map_err(|_| "The conversion store is unavailable.".to_string())?
+        .insert(
+            id.clone(),
+            StoredFile {
+                file_name: output_name.clone(),
+                bytes: Arc::from(bytes),
+            },
+        );
+
+    Ok(ConvertedFile {
+        id,
+        file_name: output_name,
+        size,
+    })
+}
+
+fn convert_pdf_to_document_headless(
+    file_path: &Path,
+    target: converter::DocumentTargetFormat,
+) -> Result<String, String> {
+    let bytes = std::fs::read(file_path)
+        .map_err(|error| format!("Failed to read PDF file: {error}"))?;
+    let file_name = file_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("document.pdf");
+
+    let mut directories = Vec::with_capacity(4);
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(parent) = executable.parent() {
+            directories.push(parent.join("resources"));
+            directories.push(parent.to_path_buf());
+        }
+    }
+    directories.push(PathBuf::from("resources"));
+    directories.push(PathBuf::from("."));
+
+    let mut pdfium_opt = None;
+    for directory in directories {
+        let library_path = Pdfium::pdfium_platform_library_name_at_path(&directory);
+        if library_path.exists() {
+            if let Ok(bindings) = Pdfium::bind_to_library(&library_path) {
+                pdfium_opt = Some(Pdfium::new(bindings));
+                break;
+            }
+        }
+    }
+
+    let pdfium = match pdfium_opt {
+        Some(pdfium) => pdfium,
+        None => Pdfium::bind_to_system_library()
+            .map(Pdfium::new)
+            .map_err(|error| {
+                format!(
+                    "PDFium could not be loaded. Make sure pdfium.dll is bundled with WinCipher. {error}"
+                )
+            })?,
+    };
+
+    let document = pdfium
+        .load_pdf_from_byte_slice(&bytes, None)
+        .map_err(|error| format!("Could not open the PDF: {error}"))?;
+    let pages = document.pages();
+    let mut extracted = Vec::with_capacity(usize::from(pages.len()));
+
+    for (index, page) in pages.iter().enumerate() {
+        let page_number = index + 1;
+        let text = page
+            .text()
+            .map_err(|error| format!("Could not read text from page {page_number}: {error}"))?
+            .all();
+        extracted.push((page_number, text));
+    }
+
+    let output_bytes = converter::format_pdf_pages_as_document(file_name, &extracted, target)?;
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let output_name = converter::output_file_name(file_name, target.extension());
+    let output_path = converter::unique_output_path(parent, &output_name);
+
+    std::fs::write(&output_path, &output_bytes)
+        .map_err(|error| format!("Failed to write converted file: {error}"))?;
+
+    Ok(output_path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn export_context_pdf_pages(
     app: tauri::AppHandle,
@@ -773,6 +968,7 @@ fn build_tauri_builder() -> tauri::Builder<tauri::Wry> {
             prepare_pdf,
             get_pdf_page_previews,
             convert_pdf,
+            convert_pdf_to_document,
             export_context_pdf_pages,
             discard_pdf,
             save_converted_files,
@@ -951,6 +1147,13 @@ pub fn run() {
         if converter::is_pdf_path(path) {
             if !path.is_file() {
                 eprintln!("Source PDF does not exist: {file_path}");
+                return;
+            }
+
+            if let Ok(doc_target) = converter::parse_pdf_document_target(target_ext) {
+                if let Err(err) = convert_pdf_to_document_headless(path, doc_target) {
+                    eprintln!("Conversion error: {err}");
+                }
                 return;
             }
 
@@ -1154,5 +1357,57 @@ mod tests {
         assert!(Path::new(&second_jpg).is_file());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn expanded_image_and_document_formats_convert() {
+        use crate::converter::{
+            DocumentTargetFormat, convert_document_bytes, convert_image_bytes,
+            format_pdf_pages_as_document, parse_image_target,
+        };
+
+        let big_image = DynamicImage::ImageRgba8(RgbaImage::new(300, 150));
+        let mut png_bytes = Vec::new();
+        big_image
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode test png");
+
+        for target_name in [
+            "jpg", "webp", "bmp", "gif", "tiff", "ico", "tga", "pnm", "qoi", "hdr", "ff", "pdf",
+        ] {
+            let target = parse_image_target(target_name).expect(target_name);
+            let output = convert_image_bytes("big.png", &png_bytes, target)
+                .unwrap_or_else(|error| panic!("failed to convert PNG -> {target_name}: {error}"));
+            assert!(!output.is_empty(), "empty output for {target_name}");
+            if target_name == "pdf" {
+                assert!(output.starts_with(b"%PDF"));
+            }
+        }
+
+        let md = b"# Title\n\nHello **world** and [link](https://example.com)\n\n- one\n- two\n";
+        let html = convert_document_bytes("notes.md", md, DocumentTargetFormat::Html)
+            .expect("md to html");
+        assert!(String::from_utf8_lossy(&html).contains("<h1>Title</h1>"));
+        let txt = convert_document_bytes("notes.md", md, DocumentTargetFormat::Txt)
+            .expect("md to txt");
+        assert!(String::from_utf8_lossy(&txt).contains("Hello world"));
+        let docx = convert_document_bytes("notes.md", md, DocumentTargetFormat::Docx)
+            .expect("md to docx");
+        rwml::Document::open(&docx).expect("open md-generated docx");
+
+        let from_html = convert_document_bytes("page.html", &html, DocumentTargetFormat::Markdown)
+            .expect("html to md");
+        assert!(String::from_utf8_lossy(&from_html).contains("# Title"));
+
+        let pdf_pages = vec![(1, "First page text".to_string()), (2, "Second page text".to_string())];
+        let pdf_txt = format_pdf_pages_as_document("doc.pdf", &pdf_pages, DocumentTargetFormat::Txt)
+            .expect("pdf pages to txt");
+        assert!(String::from_utf8_lossy(&pdf_txt).contains("First page text"));
+        let pdf_md = format_pdf_pages_as_document("doc.pdf", &pdf_pages, DocumentTargetFormat::Markdown)
+            .expect("pdf pages to md");
+        assert!(String::from_utf8_lossy(&pdf_md).contains("## Page 2"));
+        let pdf_docx = format_pdf_pages_as_document("doc.pdf", &pdf_pages, DocumentTargetFormat::Docx)
+            .expect("pdf pages to docx");
+        rwml::Document::open(&pdf_docx).expect("open pdf-generated docx");
     }
 }

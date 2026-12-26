@@ -19,7 +19,7 @@ const PdfPagePicker = lazy(() =>
     import("@/components/ui/windows/pdf-page-picker").then((mod) => ({default: mod.PdfPagePicker})),
 );
 
-const acceptedFileTypes = "image/*,audio/*,.mp3,.wav,.wave,.flac,.aac,.m4a,.ogg,.oga,.aiff,.aif,.aifc,.caf,.doc,.docx,.pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf";
+const acceptedFileTypes = "image/*,audio/*,video/mp4,video/quicktime,video/x-matroska,.png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif,.tif,.tiff,.ico,.tga,.pnm,.ppm,.pgm,.pbm,.pam,.qoi,.hdr,.ff,.mp1,.mp2,.mp3,.wav,.wave,.flac,.aac,.m4a,.m4b,.mp4a,.ogg,.oga,.aiff,.aif,.aifc,.caf,.mka,.mp4,.m4v,.mov,.mkv,.doc,.docx,.txt,.md,.markdown,.html,.htm,.pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/html,application/pdf";
 const mainWithFilesClassName = "flex min-h-0 flex-1 flex-col gap-3 items-center w-full overflow-y-auto justify-start";
 const mainEmptyClassName = "flex min-h-0 flex-1 flex-col gap-3 items-center w-full overflow-y-auto justify-center";
 

@@ -8,29 +8,185 @@ mod windows_impl {
     const MENU_DISPLAY_NAME: &str = "Convert";
     const MARKER_EXE_VALUE: &str = "WinCipherExe";
     const MARKER_SCHEMA_VALUE: &str = "WinCipherSchema";
-    const SCHEMA_VERSION: &str = "1";
+    const SCHEMA_VERSION: &str = "2";
 
-    const IMAGE_PNG_TARGETS: &[(&str, &str)] = &[
+    const IMAGE_FROM_PNG: &[(&str, &str)] = &[
         ("jpg", "JPG"),
         ("webp", "WEBP"),
         ("bmp", "BMP"),
         ("gif", "GIF"),
         ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
     ];
-    const IMAGE_JPG_TARGETS: &[(&str, &str)] = &[
+    const IMAGE_FROM_JPG: &[(&str, &str)] = &[
         ("png", "PNG"),
         ("webp", "WEBP"),
         ("bmp", "BMP"),
         ("gif", "GIF"),
         ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
     ];
-    const IMAGE_WEBP_TARGETS: &[(&str, &str)] = &[
+    const IMAGE_FROM_WEBP: &[(&str, &str)] = &[
         ("png", "PNG"),
         ("jpg", "JPG"),
-        ("gif", "GIF"),
         ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_BMP: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_GIF: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_TIFF: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_ICO: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_TGA: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_QOI: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_PNM: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("hdr", "HDR"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_HDR: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("ff", "FF"),
+        ("pdf", "PDF"),
+    ];
+    const IMAGE_FROM_FF: &[(&str, &str)] = &[
+        ("png", "PNG"),
+        ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("ico", "ICO"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("pnm", "PNM"),
+        ("hdr", "HDR"),
+        ("pdf", "PDF"),
     ];
 
+    const AUDIO_ALL_TARGETS: &[(&str, &str)] = &[
+        ("wav", "WAV"),
+        ("flac", "FLAC"),
+        ("mp3", "MP3"),
+        ("aac", "AAC"),
+        ("m4a", "M4A"),
+        ("aiff", "AIFF"),
+    ];
     const AUDIO_MP3_TARGETS: &[(&str, &str)] = &[
         ("wav", "WAV"),
         ("flac", "FLAC"),
@@ -66,14 +222,6 @@ mod windows_impl {
         ("aac", "AAC"),
         ("aiff", "AIFF"),
     ];
-    const AUDIO_OGG_TARGETS: &[(&str, &str)] = &[
-        ("wav", "WAV"),
-        ("flac", "FLAC"),
-        ("mp3", "MP3"),
-        ("aac", "AAC"),
-        ("m4a", "M4A"),
-        ("aiff", "AIFF"),
-    ];
     const AUDIO_AIFF_TARGETS: &[(&str, &str)] = &[
         ("wav", "WAV"),
         ("flac", "FLAC"),
@@ -81,51 +229,105 @@ mod windows_impl {
         ("aac", "AAC"),
         ("m4a", "M4A"),
     ];
-    const AUDIO_CAF_TARGETS: &[(&str, &str)] = &[
-        ("wav", "WAV"),
-        ("flac", "FLAC"),
-        ("mp3", "MP3"),
-        ("aac", "AAC"),
-        ("m4a", "M4A"),
-        ("aiff", "AIFF"),
-    ];
 
     const DOC_TARGETS: &[(&str, &str)] = &[
         ("docx", "DOCX"),
         ("md", "MARKDOWN"),
         ("html", "HTML"),
+        ("txt", "TXT"),
+        ("pdf", "PDF"),
     ];
     const DOCX_TARGETS: &[(&str, &str)] = &[
         ("md", "MARKDOWN"),
         ("html", "HTML"),
+        ("txt", "TXT"),
+        ("pdf", "PDF"),
+    ];
+    const TXT_TARGETS: &[(&str, &str)] = &[
+        ("md", "MARKDOWN"),
+        ("html", "HTML"),
+        ("docx", "DOCX"),
+        ("pdf", "PDF"),
+    ];
+    const MD_TARGETS: &[(&str, &str)] = &[
+        ("txt", "TXT"),
+        ("html", "HTML"),
+        ("docx", "DOCX"),
+        ("pdf", "PDF"),
+    ];
+    const HTML_TARGETS: &[(&str, &str)] = &[
+        ("txt", "TXT"),
+        ("md", "MARKDOWN"),
+        ("docx", "DOCX"),
         ("pdf", "PDF"),
     ];
     const PDF_TARGETS: &[(&str, &str)] = &[
         ("png", "PNG"),
         ("jpg", "JPG"),
+        ("webp", "WEBP"),
+        ("bmp", "BMP"),
+        ("gif", "GIF"),
+        ("tiff", "TIFF"),
+        ("tga", "TGA"),
+        ("qoi", "QOI"),
+        ("txt", "TXT"),
+        ("md", "MARKDOWN"),
+        ("html", "HTML"),
+        ("docx", "DOCX"),
     ];
 
     /// Source file extensions and their supported conversion targets from `src/config/data.ts`.
     const CONVERSION_MAP: &[(&str, &[(&str, &str)])] = &[
-        (".png", IMAGE_PNG_TARGETS),
-        (".jpg", IMAGE_JPG_TARGETS),
-        (".jpeg", IMAGE_JPG_TARGETS),
-        (".jfif", IMAGE_JPG_TARGETS),
-        (".webp", IMAGE_WEBP_TARGETS),
+        // Images
+        (".png", IMAGE_FROM_PNG),
+        (".jpg", IMAGE_FROM_JPG),
+        (".jpeg", IMAGE_FROM_JPG),
+        (".jfif", IMAGE_FROM_JPG),
+        (".webp", IMAGE_FROM_WEBP),
+        (".bmp", IMAGE_FROM_BMP),
+        (".gif", IMAGE_FROM_GIF),
+        (".tiff", IMAGE_FROM_TIFF),
+        (".tif", IMAGE_FROM_TIFF),
+        (".ico", IMAGE_FROM_ICO),
+        (".tga", IMAGE_FROM_TGA),
+        (".qoi", IMAGE_FROM_QOI),
+        (".pnm", IMAGE_FROM_PNM),
+        (".ppm", IMAGE_FROM_PNM),
+        (".pgm", IMAGE_FROM_PNM),
+        (".pbm", IMAGE_FROM_PNM),
+        (".pam", IMAGE_FROM_PNM),
+        (".hdr", IMAGE_FROM_HDR),
+        (".ff", IMAGE_FROM_FF),
+        // Audio
+        (".mp1", AUDIO_ALL_TARGETS),
+        (".mp2", AUDIO_ALL_TARGETS),
         (".mp3", AUDIO_MP3_TARGETS),
         (".wav", AUDIO_WAV_TARGETS),
         (".wave", AUDIO_WAV_TARGETS),
         (".flac", AUDIO_FLAC_TARGETS),
         (".aac", AUDIO_AAC_TARGETS),
         (".m4a", AUDIO_M4A_TARGETS),
-        (".ogg", AUDIO_OGG_TARGETS),
-        (".oga", AUDIO_OGG_TARGETS),
+        (".m4b", AUDIO_ALL_TARGETS),
+        (".ogg", AUDIO_ALL_TARGETS),
+        (".oga", AUDIO_ALL_TARGETS),
         (".aiff", AUDIO_AIFF_TARGETS),
         (".aif", AUDIO_AIFF_TARGETS),
         (".aifc", AUDIO_AIFF_TARGETS),
-        (".caf", AUDIO_CAF_TARGETS),
+        (".caf", AUDIO_ALL_TARGETS),
+        (".mka", AUDIO_ALL_TARGETS),
+        // Video (audio extraction)
+        (".mp4", AUDIO_ALL_TARGETS),
+        (".m4v", AUDIO_ALL_TARGETS),
+        (".mov", AUDIO_ALL_TARGETS),
+        (".mkv", AUDIO_ALL_TARGETS),
+        // Documents & PDF
         (".doc", DOC_TARGETS),
         (".docx", DOCX_TARGETS),
+        (".txt", TXT_TARGETS),
+        (".md", MD_TARGETS),
+        (".markdown", MD_TARGETS),
+        (".html", HTML_TARGETS),
+        (".htm", HTML_TARGETS),
         (".pdf", PDF_TARGETS),
     ];
 
