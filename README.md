@@ -35,43 +35,56 @@
 
 Most converters make you upload your files, create an account, or wait through an ad-filled website. WinCipher does none of that.
 
-- **Fast** — native image, audio, and document conversion powered by Rust.
+- **Fast** — native image, audio, document, and PDF conversion powered by Rust.
 - **Private** — your files never leave your computer.
 - **Offline** — no internet connection required.
 - **Minimal** — a tiny Windows app built for one job: convert and save.
 - **Batch-friendly** — convert multiple files and save them all to a folder in one flow.
+- **Explorer context menu** — right-click supported files in Windows File Explorer to convert directly from the **Convert** submenu (silent background conversion, or **Select Pages** for PDF-to-image).
 - **Clear feedback** — per-file progress, inline errors, and a success check when conversion completes.
+- **Signed auto-updates** — checks GitHub Releases for new versions in the title bar.
 
 ## Supported formats
 
-WinCipher supports native image, audio, and document conversion:
+WinCipher supports native image, audio, document, PDF, and video-to-audio conversion:
 
 | Type | Input | Convert to |
 | --- | --- | --- |
-| Image | PNG | JPG / JPEG, WEBP, BMP, GIF, TIFF |
-| Image | JPG / JPEG | PNG, WEBP, BMP, GIF, TIFF |
-| Image | WEBP | PNG, JPG / JPEG, BMP, GIF |
-| Audio | MP3 | WAV, FLAC, AAC, M4A, AIFF |
-| Audio | WAV / WAVE | FLAC, MP3, AAC, M4A, AIFF |
-| Audio | FLAC | WAV, MP3, AAC, M4A, AIFF |
-| Audio | AAC | WAV, FLAC, MP3, M4A, AIFF |
-| Audio | M4A / MP4A | WAV, FLAC, MP3, AAC, AIFF |
-| Audio | OGG / OGA | WAV, FLAC, MP3, AAC, M4A, AIFF |
-| Audio | AIFF / AIF / AIFC | WAV, FLAC, MP3, AAC, M4A |
-| Audio | CAF | WAV, FLAC, MP3, AAC, M4A, AIFF |
-| Document | DOC | DOCX, Markdown, HTML |
-| Document | DOCX | Markdown, HTML, PDF |
+| Image | PNG, JPG / JPEG / JFIF, WEBP, BMP, GIF, TIFF / TIF, ICO, TGA, QOI, PNM / PPM / PGM / PBM / PAM, HDR, FF | Any other supported image format above, plus **PDF** |
+| Audio | MP1, MP2, MP3, WAV / WAVE, FLAC, AAC, M4A / MP4A, M4B, OGG / OGA, AIFF / AIF / AIFC, CAF, MKA | WAV, FLAC, MP3, AAC, M4A, AIFF (excluding same format) |
+| Video *(audio extraction)* | MP4, M4V, MOV, MKV | WAV, FLAC, MP3, AAC, M4A, AIFF |
+| Document | DOC | DOCX, Markdown, HTML, TXT, PDF |
+| Document | DOCX | Markdown, HTML, TXT, PDF |
+| Document | TXT | Markdown, HTML, DOCX, PDF |
+| Document | Markdown (`MD` / `MARKDOWN`) | TXT, HTML, DOCX, PDF |
+| Document | HTML (`HTML` / `HTM`) | TXT, Markdown, DOCX, PDF |
+| PDF *(images)* | PDF | PNG, JPG / JPEG, WEBP, BMP, GIF, TIFF, TGA, QOI *(with **Select Pages** preview window)* |
+| PDF *(text/docs)* | PDF | TXT, Markdown, HTML, DOCX |
 
-Only conversions that can be completed by the native conversion engine are shown, so you never pick an unsupported output format. `MP4A` is accepted as an alias for `M4A`. PDF output is available for DOCX input; convert a legacy DOC file to DOCX first if you need a PDF.
+Only conversions that can be completed by the native conversion engine are shown, so you never pick an unsupported output format.
 
-> Video conversion formats are scaffolded for future releases.
+- Large images exported to **ICO** are automatically resized to fit within `256×256` while preserving aspect ratio.
+- **MP4 / M4V / MOV / MKV** extract the audio track when it uses a supported codec (AAC, MP3, FLAC, PCM, ALAC, Vorbis, ADPCM). Full video-to-video conversion is not yet supported.
+- **HEIC / HEIF** images are not supported yet.
+- For **PDF → image**, use **Select Pages** in the app (or click the target format from the Windows Explorer **Convert** submenu) to pick which pages to export. **PDF → TXT / Markdown / HTML / DOCX** extracts text from the whole document directly, or only the selected pages if you used **Select Pages**.
+
+## Windows Explorer context menu
+
+After launching WinCipher once, it registers a cascading **Convert** submenu under `HKEY_CURRENT_USER` (no administrator privileges required):
+
+1. Right-click a supported file in **File Explorer**. *(On Windows 11, click **Show more options** or press `Shift + Right-Click`.)*
+2. Hover **Convert** and choose a target format.
+3. Images, audio, documents, and PDF-to-text convert silently in the background and save next to the original file (without overwriting existing files).
+4. PDF-to-image opens the **Select Pages** window and saves the selected pages alongside the source PDF.
+
+Context-menu registry entries are automatically removed on uninstall via the NSIS post-uninstall hook.
 
 ## Install
 
 1. Open the [Releases page](https://github.com/quddus-larik/WinCipher/releases).
 2. Download the latest Windows installer.
 3. Install and launch **WinCipher**.
-4. Drag images, audio, or document files into the window — or click the **+** button to choose files.
+4. Drag images, audio, video (for audio extraction), document, or PDF files into the window — or click the **+** button to choose files.
 5. Select an output format for each file, then click **Convert** or **Convert all**.
 6. Click **Save** or **Save all** and choose a destination folder using the native Windows folder picker.
 
@@ -125,10 +138,16 @@ pnpm exec tsc --noEmit
 ```text
 src/                  React frontend
   components/         UI, file table, title bar
+    ui/windows/       PDF page picker popup window
+  config/             Supported format conversion matrix
   hooks/              File upload and drag/drop state
   lib/                Format detection and conversion helpers
 src-tauri/            Rust backend
-  src/lib.rs          Conversion, save, and cleanup commands
+  src/lib.rs          Tauri commands, PDF handling, CLI routing
+  src/converter.rs    Shared image, audio, document, and PDF converters
+  src/registry.rs     Windows Explorer context menu registration
+  resources/          Bundled pdfium.dll and third-party licenses
+  windows/hooks.nsh   NSIS post-uninstall context menu cleanup
   icons/              App icons and logo
 ```
 
