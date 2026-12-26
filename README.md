@@ -29,7 +29,7 @@
 </p>
 
 ---
-<img src="./src/assets/ui.gif" >
+<img src="./src/assets/instant-mode-ui.gif" >
 
 ## Why WinCipher?
 
