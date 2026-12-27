@@ -1,8 +1,8 @@
 [package]
 name = "win-cipher"
-version = "1.2.1"
+version = "1.3.1"
 description = "Fast, private, offline image, audio, and document conversion for Windows."
-authors = ["you"]
+authors = ["Abdul Quddus"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
