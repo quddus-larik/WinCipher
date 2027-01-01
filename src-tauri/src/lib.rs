@@ -1333,7 +1333,8 @@ mod tests {
         assert!(!is_pdf_path(Path::new("sample.png")));
         assert_eq!(parse_pdf_target("jpg").expect("jpg").2, "JPG/JPEG");
         assert_eq!(parse_pdf_target("png").expect("png").2, "PNG");
-        assert!(parse_pdf_target("webp").is_err());
+        assert_eq!(parse_pdf_target("webp").expect("webp").2, "WEBP");
+        assert!(parse_pdf_target("mp3").is_err());
 
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
