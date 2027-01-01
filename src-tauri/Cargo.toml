@@ -36,6 +36,10 @@ rwml = "0.1.5"
 dxpdf = "0.8.1"
 docxide-pdf = { version = "0.21.2", default-features = false }
 pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+pulldown-cmark-escape = "0.11.0"
+htmd = "0.8.1"
+html2text = "0.17.5"
 
 
 [profile.dev]

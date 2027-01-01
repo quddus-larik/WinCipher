@@ -1,8 +1,10 @@
 use flacenc::component::BitRepr;
 use flacenc::error::Verify;
+use htmd::HtmlToMarkdown;
 use image::{DynamicImage, GenericImageView, ImageFormat};
 use miniz_oxide::deflate::{CompressionLevel, compress_to_vec_zlib};
 use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, html::push_html};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -1033,300 +1035,50 @@ fn convert_docx_to_pdf(input: &[u8]) -> Result<Vec<u8>, String> {
 
 fn escape_html(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
-
-    for ch in text.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(ch),
-        }
-    }
-
+    let _ = pulldown_cmark_escape::escape_html(&mut escaped, text);
     escaped
 }
 
 fn wrap_html_document(title: &str, body_html: &str) -> String {
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>{}</title>\n<style>body{{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;max-width:760px;margin:2rem auto;padding:0 1rem;color:#18181b}}pre{{background:#f4f4f5;padding:0.875rem;border-radius:6px;overflow-x:auto}}code{{background:#f4f4f5;padding:0.1em 0.3em;border-radius:4px}}blockquote{{border-left:3px solid #d4d4d8;margin:1rem 0;padding:0.25rem 1rem;color:#52525b}}hr{{border:0;border-top:1px solid #e4e4e7;margin:1.5rem 0}}</style>\n</head>\n<body>\n{}\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>{}</title>\n<style>body{{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;max-width:760px;margin:2rem auto;padding:0 1rem;color:#18181b}}pre{{background:#f4f4f5;padding:0.875rem;border-radius:6px;overflow-x:auto}}code{{background:#f4f4f5;padding:0.1em 0.3em;border-radius:4px}}blockquote{{border-left:3px solid #d4d4d8;margin:1rem 0;padding:0.25rem 1rem;color:#52525b}}hr{{border:0;border-top:1px solid #e4e4e7;margin:1.5rem 0}}table{{border-collapse:collapse;width:100%;margin:1rem 0}}th,td{{border:1px solid #d4d4d8;padding:0.4rem 0.6rem;text-align:left}}</style>\n</head>\n<body>\n{}\n</body>\n</html>\n",
         escape_html(title),
         body_html
     )
 }
 
-fn parse_markdown_heading(line: &str) -> Option<(u8, &str)> {
-    let trimmed = line.trim_start();
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-
-    if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
-        Some((hashes as u8, trimmed[hashes + 1..].trim()))
-    } else {
-        None
-    }
-}
-
-fn parse_ordered_list_item(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
-
-    if digits > 0
-        && trimmed.as_bytes().get(digits) == Some(&b'.')
-        && trimmed.as_bytes().get(digits + 1) == Some(&b' ')
-    {
-        Some(trimmed[digits + 2..].trim())
-    } else {
-        None
-    }
-}
-
-fn render_inline_markdown_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if chars[i] == '`' {
-            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '`') {
-                let code: String = chars[i + 1..i + 1 + end].iter().collect();
-                out.push_str("<code>");
-                out.push_str(&escape_html(&code));
-                out.push_str("</code>");
-                i += end + 2;
-                continue;
-            }
-        }
-
-        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
-            if let Some(end) = (i + 2..chars.len().saturating_sub(1))
-                .find(|&idx| chars[idx] == '*' && chars[idx + 1] == '*')
-            {
-                let inner: String = chars[i + 2..end].iter().collect();
-                out.push_str("<strong>");
-                out.push_str(&escape_html(&inner));
-                out.push_str("</strong>");
-                i = end + 2;
-                continue;
-            }
-        }
-
-        if chars[i] == '*' {
-            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '*') {
-                let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                out.push_str("<em>");
-                out.push_str(&escape_html(&inner));
-                out.push_str("</em>");
-                i += end + 2;
-                continue;
-            }
-        }
-
-        if chars[i] == '[' {
-            if let Some(label_end_rel) = chars[i + 1..].iter().position(|&c| c == ']') {
-                let label_end = i + 1 + label_end_rel;
-                if chars.get(label_end + 1) == Some(&'(') {
-                    if let Some(url_end_rel) = chars[label_end + 2..].iter().position(|&c| c == ')')
-                    {
-                        let url_end = label_end + 2 + url_end_rel;
-                        let label: String = chars[i + 1..label_end].iter().collect();
-                        let url: String = chars[label_end + 2..url_end].iter().collect();
-                        out.push_str("<a href=\"");
-                        out.push_str(&escape_html(&url));
-                        out.push_str("\">");
-                        out.push_str(&escape_html(&label));
-                        out.push_str("</a>");
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        match chars[i] {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            ch => out.push(ch),
-        }
-        i += 1;
-    }
-
-    out
-}
-
-fn strip_inline_markdown(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if chars[i] == '[' {
-            if let Some(label_end_rel) = chars[i + 1..].iter().position(|&c| c == ']') {
-                let label_end = i + 1 + label_end_rel;
-                if chars.get(label_end + 1) == Some(&'(') {
-                    if let Some(url_end_rel) = chars[label_end + 2..].iter().position(|&c| c == ')')
-                    {
-                        let url_end = label_end + 2 + url_end_rel;
-                        for &ch in &chars[i + 1..label_end] {
-                            out.push(ch);
-                        }
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        if matches!(chars[i], '*' | '`') {
-            i += 1;
-            continue;
-        }
-
-        out.push(chars[i]);
-        i += 1;
-    }
-
-    out
+fn markdown_to_html_body(markdown: &str) -> String {
+    let parser = Parser::new_ext(markdown, Options::all());
+    let mut body = String::with_capacity(markdown.len() + 64);
+    push_html(&mut body, parser);
+    body
 }
 
 fn markdown_to_html(title: &str, markdown: &str) -> String {
-    let mut body = String::new();
-    let mut in_code = false;
-    let mut in_ul = false;
-    let mut in_ol = false;
-
-    let close_lists = |body: &mut String, in_ul: &mut bool, in_ol: &mut bool| {
-        if *in_ul {
-            body.push_str("</ul>\n");
-            *in_ul = false;
-        }
-        if *in_ol {
-            body.push_str("</ol>\n");
-            *in_ol = false;
-        }
-    };
-
-    for raw_line in markdown.lines() {
-        let line = raw_line.trim_end_matches('\r');
-
-        if line.trim_start().starts_with("```") {
-            close_lists(&mut body, &mut in_ul, &mut in_ol);
-            if in_code {
-                body.push_str("</code></pre>\n");
-                in_code = false;
-            } else {
-                body.push_str("<pre><code>");
-                in_code = true;
-            }
-            continue;
-        }
-
-        if in_code {
-            body.push_str(&escape_html(line));
-            body.push('\n');
-            continue;
-        }
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            close_lists(&mut body, &mut in_ul, &mut in_ol);
-            continue;
-        }
-
-        if matches!(trimmed, "---" | "***" | "___") {
-            close_lists(&mut body, &mut in_ul, &mut in_ol);
-            body.push_str("<hr />\n");
-            continue;
-        }
-
-        if let Some((level, content)) = parse_markdown_heading(line) {
-            close_lists(&mut body, &mut in_ul, &mut in_ol);
-            body.push_str(&format!(
-                "<h{level}>{}</h{level}>\n",
-                render_inline_markdown_html(content)
-            ));
-            continue;
-        }
-
-        if let Some(item) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            if in_ol {
-                body.push_str("</ol>\n");
-                in_ol = false;
-            }
-            if !in_ul {
-                body.push_str("<ul>\n");
-                in_ul = true;
-            }
-            body.push_str(&format!("<li>{}</li>\n", render_inline_markdown_html(item)));
-            continue;
-        }
-
-        if let Some(item) = parse_ordered_list_item(line) {
-            if in_ul {
-                body.push_str("</ul>\n");
-                in_ul = false;
-            }
-            if !in_ol {
-                body.push_str("<ol>\n");
-                in_ol = true;
-            }
-            body.push_str(&format!("<li>{}</li>\n", render_inline_markdown_html(item)));
-            continue;
-        }
-
-        if let Some(quote) = trimmed.strip_prefix("> ") {
-            close_lists(&mut body, &mut in_ul, &mut in_ol);
-            body.push_str(&format!(
-                "<blockquote>{}</blockquote>\n",
-                render_inline_markdown_html(quote)
-            ));
-            continue;
-        }
-
-        close_lists(&mut body, &mut in_ul, &mut in_ol);
-        body.push_str(&format!("<p>{}</p>\n", render_inline_markdown_html(trimmed)));
-    }
-
-    if in_code {
-        body.push_str("</code></pre>\n");
-    }
-    close_lists(&mut body, &mut in_ul, &mut in_ol);
-
+    let body = markdown_to_html_body(markdown);
     wrap_html_document(title, &body)
 }
 
-fn markdown_to_plain_text(markdown: &str) -> String {
-    let mut lines = Vec::new();
+fn html_to_plain_text(html: &str) -> Result<String, String> {
+    let text = html2text::config::plain_no_decorate()
+        .string_from_read(html.as_bytes(), 120)
+        .map_err(|error| format!("Could not convert HTML to plain text: {error}"))?;
+    Ok(text.trim().to_string())
+}
 
-    for raw_line in markdown.lines() {
-        let line = raw_line.trim_end_matches('\r');
+fn html_to_markdown(html: &str) -> Result<String, String> {
+    let converter = HtmlToMarkdown::builder()
+        .skip_tags(vec!["script", "style", "head"])
+        .build();
+    let markdown = converter
+        .convert(html)
+        .map_err(|error| format!("Could not convert HTML to Markdown: {error}"))?;
+    Ok(markdown.trim().to_string())
+}
 
-        if line.trim_start().starts_with("```") {
-            continue;
-        }
-
-        if let Some((_, content)) = parse_markdown_heading(line) {
-            lines.push(strip_inline_markdown(content));
-        } else if let Some(item) = line
-            .trim_start()
-            .strip_prefix("- ")
-            .or_else(|| line.trim_start().strip_prefix("* "))
-        {
-            lines.push(format!("- {}", strip_inline_markdown(item)));
-        } else if let Some(quote) = line.trim_start().strip_prefix("> ") {
-            lines.push(strip_inline_markdown(quote));
-        } else {
-            lines.push(strip_inline_markdown(line));
-        }
-    }
-
-    lines.join("\n")
+fn markdown_to_plain_text(markdown: &str) -> Result<String, String> {
+    let html = markdown_to_html_body(markdown);
+    html_to_plain_text(&html)
 }
 
 fn text_to_html(title: &str, text: &str) -> String {
@@ -1359,194 +1111,148 @@ fn build_docx_from_plain_text(text: &str) -> Vec<u8> {
     rwml::write_docx(&builder.build())
 }
 
+fn heading_level_to_u8(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
 fn build_docx_from_markdown(markdown: &str) -> Vec<u8> {
+    let parser = Parser::new_ext(markdown, Options::all());
     let mut builder = rwml::DocBuilder::new();
-    let mut in_code = false;
+    let mut block_buf = String::new();
+    let mut heading_level: Option<u8> = None;
+    let mut list_stack: Vec<Option<u64>> = Vec::new();
+    let mut in_code_block = false;
+    let mut in_table_cell = false;
+    let mut table_row: Vec<String> = Vec::new();
+    let mut cell_buf = String::new();
 
-    for raw_line in markdown.lines() {
-        let line = raw_line.trim_end_matches('\r');
-
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-
-        if in_code {
-            builder = builder.paragraph(line);
-            continue;
-        }
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if let Some((level, content)) = parse_markdown_heading(line) {
-            builder = builder.heading(level.min(6), &strip_inline_markdown(content));
-        } else if let Some(item) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            builder = builder.paragraph(&format!("• {}", strip_inline_markdown(item)));
-        } else if let Some(item) = parse_ordered_list_item(line) {
-            builder = builder.paragraph(&strip_inline_markdown(item));
-        } else if let Some(quote) = trimmed.strip_prefix("> ") {
-            builder = builder.paragraph(&strip_inline_markdown(quote));
-        } else {
-            builder = builder.paragraph(&strip_inline_markdown(trimmed));
-        }
-    }
-
-    rwml::write_docx(&builder.build())
-}
-
-fn decode_html_entities(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut rest = text;
-
-    while let Some(amp) = rest.find('&') {
-        result.push_str(&rest[..amp]);
-        let after = &rest[amp..];
-
-        if let Some(semi) = after.find(';') {
-            let entity = &after[1..semi];
-            let decoded = match entity {
-                "amp" => Some("&".to_string()),
-                "lt" => Some("<".to_string()),
-                "gt" => Some(">".to_string()),
-                "quot" => Some("\"".to_string()),
-                "apos" | "#39" => Some("'".to_string()),
-                "nbsp" => Some(" ".to_string()),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .map(|ch| ch.to_string())
-                }
-                _ if entity.starts_with('#') => entity[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|ch| ch.to_string()),
-                _ => None,
+    let flush_block = |builder: &mut rwml::DocBuilder, buf: &mut String, heading: Option<u8>| {
+        let text = buf.trim();
+        if !text.is_empty() {
+            let owned = std::mem::take(builder);
+            *builder = if let Some(level) = heading {
+                owned.heading(level, text)
+            } else {
+                owned.paragraph(text)
             };
-
-            if let Some(decoded) = decoded {
-                result.push_str(&decoded);
-                rest = &after[semi + 1..];
-                continue;
-            }
         }
-
-        result.push('&');
-        rest = &after[1..];
-    }
-
-    result.push_str(rest);
-    result
-}
-
-fn html_to_text_and_markdown(html: &str, as_markdown: bool) -> String {
-    let mut out = String::with_capacity(html.len() / 2);
-    let mut in_tag = false;
-    let mut skip_depth = 0usize;
-    let mut tag_buf = String::new();
-    let mut text_buf = String::new();
-
-    let flush_text = |text_buf: &mut String, out: &mut String, skip_depth: usize| {
-        if skip_depth == 0 && !text_buf.is_empty() {
-            out.push_str(&decode_html_entities(text_buf));
-        }
-        text_buf.clear();
+        buf.clear();
     };
 
-    for ch in html.chars() {
-        if in_tag {
-            if ch == '>' {
-                in_tag = false;
-                let tag_raw = tag_buf.trim();
-                let is_closing = tag_raw.starts_with('/');
-                let name = tag_raw
-                    .trim_start_matches('/')
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches('/')
-                    .to_ascii_lowercase();
-
-                if name == "script" || name == "style" || name == "head" {
-                    if is_closing {
-                        skip_depth = skip_depth.saturating_sub(1);
-                    } else if !tag_raw.ends_with('/') {
-                        skip_depth += 1;
-                    }
-                } else if skip_depth == 0 {
-                    match name.as_str() {
-                        "br" => out.push('\n'),
-                        "p" | "div" | "section" | "article" | "tr" | "pre" => {
-                            if is_closing {
-                                out.push_str("\n\n");
-                            }
-                        }
-                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                            if is_closing {
-                                out.push_str("\n\n");
-                            } else if as_markdown {
-                                let level = name[1..].parse::<usize>().unwrap_or(1);
-                                if !out.is_empty() && !out.ends_with('\n') {
-                                    out.push('\n');
-                                }
-                                for _ in 0..level {
-                                    out.push('#');
-                                }
-                                out.push(' ');
-                            }
-                        }
-                        "li" => {
-                            if is_closing {
-                                out.push('\n');
-                            } else {
-                                out.push_str("- ");
-                            }
-                        }
-                        "hr" if as_markdown => {
-                            out.push_str("\n---\n");
-                        }
-                        _ => {}
+    for event in parser {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                flush_block(&mut builder, &mut block_buf, heading_level.take());
+                heading_level = Some(heading_level_to_u8(level));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                flush_block(&mut builder, &mut block_buf, heading_level.take());
+            }
+            Event::Start(Tag::Paragraph) => {
+                if block_buf.is_empty() {
+                    heading_level = None;
+                }
+            }
+            Event::End(TagEnd::Paragraph) => {
+                flush_block(&mut builder, &mut block_buf, None);
+            }
+            Event::Start(Tag::List(start)) => {
+                flush_block(&mut builder, &mut block_buf, heading_level.take());
+                list_stack.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                flush_block(&mut builder, &mut block_buf, None);
+                list_stack.pop();
+            }
+            Event::Start(Tag::Item) => {
+                flush_block(&mut builder, &mut block_buf, None);
+                if let Some(slot) = list_stack.last_mut() {
+                    if let Some(num) = slot {
+                        block_buf.push_str(&format!("{num}. "));
+                        *num += 1;
+                    } else {
+                        block_buf.push_str("• ");
                     }
                 }
-
-                tag_buf.clear();
-            } else {
-                tag_buf.push(ch);
             }
-        } else if ch == '<' {
-            flush_text(&mut text_buf, &mut out, skip_depth);
-            in_tag = true;
-        } else {
-            text_buf.push(ch);
+            Event::End(TagEnd::Item) => {
+                flush_block(&mut builder, &mut block_buf, None);
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                flush_block(&mut builder, &mut block_buf, heading_level.take());
+                in_code_block = true;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                for line in block_buf.replace("\r\n", "\n").lines() {
+                    let owned = std::mem::take(&mut builder);
+                    builder = owned.paragraph(line);
+                }
+                block_buf.clear();
+                in_code_block = false;
+            }
+            Event::Start(Tag::TableRow) => {
+                table_row.clear();
+            }
+            Event::End(TagEnd::TableRow) => {
+                if !table_row.is_empty() {
+                    let owned = std::mem::take(&mut builder);
+                    builder = owned.paragraph(&table_row.join(" | "));
+                    table_row.clear();
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                in_table_cell = true;
+                cell_buf.clear();
+            }
+            Event::End(TagEnd::TableCell) => {
+                in_table_cell = false;
+                table_row.push(cell_buf.trim().to_string());
+                cell_buf.clear();
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if in_table_cell {
+                    cell_buf.push_str(&text);
+                } else {
+                    block_buf.push_str(&text);
+                }
+            }
+            Event::TaskListMarker(checked) => {
+                block_buf.push_str(if checked { "[x] " } else { "[ ] " });
+            }
+            Event::SoftBreak => {
+                if in_table_cell {
+                    cell_buf.push(' ');
+                } else if in_code_block {
+                    block_buf.push('\n');
+                } else {
+                    block_buf.push(' ');
+                }
+            }
+            Event::HardBreak => {
+                if in_table_cell {
+                    cell_buf.push(' ');
+                } else {
+                    flush_block(&mut builder, &mut block_buf, heading_level);
+                }
+            }
+            Event::Rule => {
+                flush_block(&mut builder, &mut block_buf, heading_level.take());
+                let owned = std::mem::take(&mut builder);
+                builder = owned.paragraph("---");
+            }
+            _ => {}
         }
     }
 
-    flush_text(&mut text_buf, &mut out, skip_depth);
-
-    // Normalize excessive blank lines.
-    let mut cleaned = Vec::new();
-    let mut consecutive_empty = 0usize;
-    for line in out.lines() {
-        let trimmed = line.trim_end();
-        if trimmed.trim().is_empty() {
-            consecutive_empty += 1;
-            if consecutive_empty <= 1 {
-                cleaned.push("");
-            }
-        } else {
-            consecutive_empty = 0;
-            cleaned.push(trimmed);
-        }
-    }
-
-    cleaned.join("\n").trim().to_string()
+    flush_block(&mut builder, &mut block_buf, heading_level.take());
+    rwml::write_docx(&builder.build())
 }
 
 pub(crate) fn format_pdf_pages_as_document(
@@ -1642,7 +1348,7 @@ pub(crate) fn convert_document_bytes(
     if extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown") {
         let markdown = String::from_utf8_lossy(input);
         return match target {
-            DocumentTargetFormat::Txt => Ok(markdown_to_plain_text(&markdown).into_bytes()),
+            DocumentTargetFormat::Txt => Ok(markdown_to_plain_text(&markdown)?.into_bytes()),
             DocumentTargetFormat::Html => Ok(markdown_to_html(title, &markdown).into_bytes()),
             DocumentTargetFormat::Markdown => Ok(markdown.into_owned().into_bytes()),
             DocumentTargetFormat::Docx => Ok(build_docx_from_markdown(&markdown)),
@@ -1653,17 +1359,15 @@ pub(crate) fn convert_document_bytes(
     if extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm") {
         let html = String::from_utf8_lossy(input);
         return match target {
-            DocumentTargetFormat::Txt => Ok(html_to_text_and_markdown(&html, false).into_bytes()),
-            DocumentTargetFormat::Markdown => {
-                Ok(html_to_text_and_markdown(&html, true).into_bytes())
-            }
+            DocumentTargetFormat::Txt => Ok(html_to_plain_text(&html)?.into_bytes()),
+            DocumentTargetFormat::Markdown => Ok(html_to_markdown(&html)?.into_bytes()),
             DocumentTargetFormat::Docx => {
-                let text = html_to_text_and_markdown(&html, true);
-                Ok(build_docx_from_markdown(&text))
+                let markdown = html_to_markdown(&html)?;
+                Ok(build_docx_from_markdown(&markdown))
             }
             DocumentTargetFormat::Pdf => {
-                let text = html_to_text_and_markdown(&html, true);
-                convert_docx_to_pdf(&build_docx_from_markdown(&text))
+                let markdown = html_to_markdown(&html)?;
+                convert_docx_to_pdf(&build_docx_from_markdown(&markdown))
             }
             DocumentTargetFormat::Html => Ok(html.into_owned().into_bytes()),
         };
